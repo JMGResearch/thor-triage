@@ -1270,7 +1270,10 @@ OWN_TEXTS = {
     "6609839ee6372221cc9ed80fddf5883e4e10265877569fe74591e208a3a57857",  # 2.2.1 windows-disk.py
     "8bb1f214e66f20533ea7d1baf8b0b95d40ada92b5b27697cd6a0bb635cc459b8",  # 2.2.1 Invoke-ThorTriage.ps1
     "95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048",  # 2.2.1 tests/Test-WindowsTriage.ps1
-    "8bb1f214e66f20533ea7d1baf8b0b95d40ada92b5b27697cd6a0bb635cc459b8",  # Invoke-ThorTriage.ps1
+    "2d83e75d160f9a789afd5a3965b4db00de0bfeaeadba11eec81347be1223b822",  # 2.3.0 windows-disk.py
+    "2a5560fe4b2db44eb5e4ac27fcdb9a7b9109e556186ed2ac542b6e65cca4b4a7",  # 2.3.0 Invoke-ThorTriage.ps1
+    "95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048",  # 2.3.0 tests/Test-WindowsTriage.ps1
+    "2a5560fe4b2db44eb5e4ac27fcdb9a7b9109e556186ed2ac542b6e65cca4b4a7",  # Invoke-ThorTriage.ps1
     "95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048",  # tests/Test-WindowsTriage.ps1
 }
 

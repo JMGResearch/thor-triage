@@ -778,6 +778,47 @@ class UnitTests(unittest.TestCase):
         self.assertEqual((results, triage.S.partial), ([], []))
         self.assertIn("\r\033[KTHOR is working, 0 min so far: Scanning /tmp/?[31mred", screen)
 
+    def test_what_thor_finds(self):
+        """Only hits that say something about the PC become findings. The rest are counted, and stay in the evidence."""
+        top = tempfile.mkdtemp(prefix="triage-test-")
+        self.addCleanup(shutil.rmtree, top)
+        names = {}
+        for name, body in (("tool.dll", "as installed"), ("changed.dll", "not as installed"), ("tools.zip", "as installed"), ("mine.txt", "x"),
+                           ("results/run-1/evidence/thor/console.txt", "x"), ("results.txt", "x")):
+            names[name] = os.path.join(os.path.realpath(top), name)
+            os.makedirs(os.path.dirname(names[name]), exist_ok=True)
+            with open(names[name], "w") as f:
+                f.write(body)
+        names["own.py"] = shutil.copy(own_hashes.__file__, os.path.join(os.path.realpath(top), "own.py"))
+        triage.ARGS.output = os.path.join(top, "results")
+        installed = hashlib.md5(b"as installed").hexdigest()
+        for name in ("tool.dll", "changed.dll", "tools.zip"):
+            triage.S.checksums[names[name]] = {("md5", "0" * 32), ("md5", installed)}
+
+        def hit(level, score, **subject):
+            return json.dumps({"type": "THOR assessment", "meta": {"level": level}, "message": level, "score": score, "subject": subject,
+                               "reasons": [{"summary": "YARA rule Test"}]})
+        lines = [hit("Alert", 100, type="file", path=path) for name, path in sorted(names.items()) if name != "tools.zip"]
+        lines += [hit("Warning", 60, type="file", path=names["tools.zip"] + "/inside/a.php"), hit("Warning", 60, type="file", path="/gone/b.php"),
+                  hit("Alert", 90, type="process", command=names["tool.dll"]), hit("Notice", 40, type="file", path=names["mine.txt"])]
+        results = self.thor("cat > \"$2/scan.jsonl\" <<'END'\n%s\nEND\necho Thor Scan finished\n" % "\n".join(lines))[0]
+        self.assertEqual(len(results), len(lines) - 1)
+        self.assertEqual({(f["score"], f["target"]) for f in triage.S.findings if f["score"] != 30},
+                         {(100, names["changed.dll"]), (100, names["mine.txt"]), (100, names["results.txt"]), (60, "/gone/b.php"), (90, names["tool.dll"])})
+        self.assertEqual(sorted(f["title"] for f in triage.S.findings if f["score"] == 30),
+                         ["2 hits set aside: this script and its results", "2 hits set aside: unchanged package files"])
+
+    def test_thor_does_not_crowd_out_other_findings(self):
+        for n in range(400):
+            triage.finding(79, "THOR", "Suspicious file found", "/thor/%d" % n, "x")
+        triage.finding(55, "Service", "Seldom seen", "/own/finding", "x")
+        findings = sorted(triage.S.findings, key=lambda f: -f["score"])
+        for f in findings:
+            f.setdefault("severity", "Medium")
+        page = triage.report({"high": 0, "medium": 401, "gaps": 0, "text": "x", "coverage": "x"}, findings)
+        self.assertIn("/own/finding", page)
+        self.assertIn("Showing 300 of 401", page)
+
     def test_stopping_thor(self):
         shown = []
 

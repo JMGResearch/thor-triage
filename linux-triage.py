@@ -82,7 +82,7 @@ try:
 except ImportError:
     sqlite3 = None
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 KEY_FILE = "/etc/thor-triage.key"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYSTEM_DIRS = ("/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/lib32/")
@@ -2240,12 +2240,20 @@ OWN_FILES = {
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # 2.2.1 tests/own_hashes.py
     "e338a07df330eb3432c356ae42de3b8511ad14e60d833b705d732d5a049b74bb",  # 2.2.1 tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.2.1 tests/test_windows_disk.py
+    "a64ee1b35fda42a43addc69a29cb63e2db355439bcf281ec6cfcac21fbdc46d0",  # 2.3.0 linux-triage.py
+    "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # 2.3.0 scan-disk.sh
+    "5a647776fa04a92bb3ef233e51c35f506dcb1dcc416750738405e10458c45065",  # 2.3.0 thor-triage.sh
+    "39c7cb66b2b3df89d0e185a4c017b5a6202763a34a7ac58ac2b9be603cecaf93",  # 2.3.0 windows-disk.py
+    "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # 2.3.0 tests/fake_windows.py
+    "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # 2.3.0 tests/own_hashes.py
+    "5619ef89a748cf15499722d1c34e2e2aba1c87f99bc87ef6d54dda23c9123f26",  # 2.3.0 tests/test_linux_triage.py
+    "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.3.0 tests/test_windows_disk.py
     "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # scan-disk.sh
     "5a647776fa04a92bb3ef233e51c35f506dcb1dcc416750738405e10458c45065",  # thor-triage.sh
-    "2d83e75d160f9a789afd5a3965b4db00de0bfeaeadba11eec81347be1223b822",  # windows-disk.py
+    "39c7cb66b2b3df89d0e185a4c017b5a6202763a34a7ac58ac2b9be603cecaf93",  # windows-disk.py
     "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # tests/fake_windows.py
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # tests/own_hashes.py
-    "5619ef89a748cf15499722d1c34e2e2aba1c87f99bc87ef6d54dda23c9123f26",  # tests/test_linux_triage.py
+    "8698c922809fe7aeac72e7f731deabe7c16c019b90139d09834ce769d85417b8",  # tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # tests/test_windows_disk.py
 }
 
@@ -2721,19 +2729,28 @@ def virustotal():
         partial(message)
 
 
-def matches_package(path):
-    """True when a file, or the archive it is inside, is exactly what its package installed."""
-    while len(path) > 1 and not os.path.lexists(path):
+SET_ASIDE = {"package": ("unchanged package files", "These files are exactly what their packages installed, such as Metasploit or Exploit-DB"),
+             "own": ("this script and its results", "The scripts contain the patterns that they look for, and THOR's log quotes what it found")}
+
+
+def set_aside(path):
+    """Why a hit on this file says nothing about the PC, as a key of SET_ASIDE, or an empty text."""
+    while len(path) > 1 and not os.path.lexists(path):  # The file is inside an archive.
         path = os.path.dirname(path)
-    path = real(path)
+    if os.path.realpath(path).startswith(os.path.realpath(ARGS.output) + os.sep):
+        return "own"  # The file search leaves out this folder too.
     try:
-        return path in S.checksums and os.path.isfile(path) and file_hash(path, "md5") == S.checksums[path]
+        if not os.path.isfile(path):
+            return ""
+        if same_as_package(path):
+            return "package"
+        return "own" if os.path.getsize(path) < 1 << 20 and plain_hash(path) in OWN_FILES else ""
     except OSError:
-        return False
+        return ""
 
 
 def thor_results(path):
-    known = 0
+    aside = dict.fromkeys(SET_ASIDE, 0)
     with open(path, "rb") as f:
         for line in f:
             try:
@@ -2747,16 +2764,16 @@ def thor_results(path):
             subject = row.get("subject") or {}
             target = str(subject.get("path") or subject.get("command") or subject.get("line") or subject.get("name") or subject.get("type") or "?")
             reasons = "; ".join(str(r.get("summary", "")) for r in row.get("reasons") or [])
-            packaged = subject.get("type") == "file" and matches_package(target)
-            if packaged:
-                known += 1  # Security tools shipped by the distribution, for example.
+            why = set_aside(target) if subject.get("type") == "file" else ""
+            if why:
+                aside[why] += 1
             else:
                 score = max(80, row.get("score", 80)) if level == "Alert" else min(79, max(50, row.get("score", 50)))
                 finding(score, "THOR", row.get("message", "THOR " + level), target, reasons)
-            yield {"level": level, "score": row.get("score"), "target": target, "reasons": reasons, "matches_package": packaged}
-    if known:
-        finding(30, "THOR", "%d hits set aside: unchanged package files" % known, "evidence/thor.json",
-                "These files are exactly what their packages installed, such as Metasploit or Exploit-DB")
+            yield {"level": level, "score": row.get("score"), "target": target, "reasons": reasons, "set_aside": why}
+    for why, (what, reason) in SET_ASIDE.items():
+        if aside[why]:
+            finding(30, "THOR", "%d hits set aside: %s" % (aside[why], what), "evidence/thor.json", reason)
 
 
 def last_line(path):
@@ -3046,6 +3063,8 @@ def report(v, findings, timeline=()):
     headers = ["Score", "Type", "Finding", "Where", "Why", "ATT&CK"]
     for level in ("High", "Medium", "Low"):
         these = [f for f in findings if f["severity"] == level]
+        if len(these) > 300:  # The table gets cut there. THOR alone can fill it, so then its hits come last.
+            these.sort(key=lambda f: f["category"] == "THOR")
         rows = [(f["score"], f["category"], f["title"], ("p", f["target"] + ("\nSHA256 " + f["sha256"] if f.get("sha256") else "")), f["reason"], f["attack"])
                 for f in (by_folder(these) if level == "Low" else these)]
         if rows:
