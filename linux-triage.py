@@ -82,7 +82,7 @@ try:
 except ImportError:
     sqlite3 = None
 
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 KEY_FILE = "/etc/thor-triage.key"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYSTEM_DIRS = ("/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/lib32/")
@@ -2232,12 +2232,20 @@ OWN_FILES = {
     "b429130dc9cba12ed77fc98bf4da9e16203e02c6ee7902a4119c48dc2ed9d783",  # 2.1.1 tests/own_hashes.py
     "8587a37cb9bee327fbf2664117b2d00ead9f66dd34d32147ac44d71d3df1f4f8",  # 2.1.1 tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.1.1 tests/test_windows_disk.py
+    "96f86a66a9dad6ea6f7a6d17dbaaa2d8691a634cd749c05d1b920799e85adc54",  # 2.2.1 linux-triage.py
+    "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # 2.2.1 scan-disk.sh
+    "ebe210a7e8c4e0b6259c1896758682a263cc5da8325a818e8df3756ba820ea3b",  # 2.2.1 thor-triage.sh
+    "2d83e75d160f9a789afd5a3965b4db00de0bfeaeadba11eec81347be1223b822",  # 2.2.1 windows-disk.py
+    "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # 2.2.1 tests/fake_windows.py
+    "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # 2.2.1 tests/own_hashes.py
+    "e338a07df330eb3432c356ae42de3b8511ad14e60d833b705d732d5a049b74bb",  # 2.2.1 tests/test_linux_triage.py
+    "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.2.1 tests/test_windows_disk.py
     "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # scan-disk.sh
-    "ebe210a7e8c4e0b6259c1896758682a263cc5da8325a818e8df3756ba820ea3b",  # thor-triage.sh
-    "6609839ee6372221cc9ed80fddf5883e4e10265877569fe74591e208a3a57857",  # windows-disk.py
+    "5a647776fa04a92bb3ef233e51c35f506dcb1dcc416750738405e10458c45065",  # thor-triage.sh
+    "2d83e75d160f9a789afd5a3965b4db00de0bfeaeadba11eec81347be1223b822",  # windows-disk.py
     "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # tests/fake_windows.py
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # tests/own_hashes.py
-    "e338a07df330eb3432c356ae42de3b8511ad14e60d833b705d732d5a049b74bb",  # tests/test_linux_triage.py
+    "5619ef89a748cf15499722d1c34e2e2aba1c87f99bc87ef6d54dda23c9123f26",  # tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # tests/test_windows_disk.py
 }
 

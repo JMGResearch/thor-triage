@@ -19,8 +19,7 @@ Scripts that look for signs of a break-in on Windows and Linux PCs. They need no
 Linux. Install it once, in a folder that only administrators can change:
 
 ```
-sudo git clone https://github.com/JMGResearch/MAIN /opt/MAIN
-sudo ln -s "/opt/MAIN/Scripts/Thor Triage (Linux and Windows)" /opt/thor-triage
+sudo git clone https://github.com/JMGResearch/thor-triage /opt/thor-triage
 sudo ln -s /opt/thor-triage/thor-triage.sh /usr/local/bin/thor-triage
 ```
 
@@ -30,7 +29,7 @@ From then on, one command checks the PC and opens the report. It asks for your p
 thor-triage
 ```
 
-If THOR Lite is installed too, it runs as well, which can take hours. `thor-triage quick` leaves it out. To update, run `sudo git -C /opt/MAIN pull`.
+If THOR Lite is installed too, it runs as well, which can take hours. `thor-triage quick` leaves it out. `thor-triage update` gets the newest version. Your reports, accepted findings and THOR Lite stay.
 
 Without installing anything, for example from a USB stick, `linux-triage.py` is enough:
 
@@ -140,4 +139,19 @@ powershell -ExecutionPolicy Bypass -File .\tests\Test-WindowsTriage.ps1
 
 The scripts contain the patterns that they look for. To not report each other or their tests, they know the hashes of these files. After you changed one, run `python3 tests/own_hashes.py`.
 
-GitHub runs the tests for pull requests that change this folder, or by hand, on Ubuntu 22.04 and 24.04, Windows Server 2022 and 2025 and Windows 11. There the Windows test also gets `-Plant`: it plants harmless look-alikes of malware and checks that each one is found. Only use that on a machine you can throw away. The Linux script was also run in containers with Kali, Debian, Fedora, Arch, openSUSE, AlmaLinux and Alpine. What `windows-disk.py` reads from a disk was compared with what Windows says about the same disk, on the same three versions of Windows.
+GitHub runs the tests for pull requests, or by hand, on Ubuntu 22.04 and 24.04, Windows Server 2022 and 2025 and Windows 11. There the Windows test also gets `-Plant`: it plants harmless look-alikes of malware and checks that each one is found. Only use that on a machine you can throw away. The Linux script was also run in containers with Kali, Debian, Fedora, Arch, openSUSE, AlmaLinux and Alpine. What `windows-disk.py` reads from a disk was compared with what Windows says about the same disk, on the same three versions of Windows.
+
+## Disclaimer
+
+**Authorized & Defensive Use Only**
+The scripts, Indicators of Compromise (IOCs), threat models, and research materials in this repository are provided strictly for **educational, research, defensive security, and authorized incident response/testing purposes**. Do not run these scripts or apply these materials against any system, network, or data without explicit prior authorization from the owner.
+
+**IOCs & Threat Intelligence Accuracy**
+IOCs (such as IP addresses, domains, URLs, and file hashes) and threat intelligence are provided for informational and defensive tracking purposes only. Because threat infrastructure changes rapidly, legitimate services may be compromised or reassigned over time. **Always verify and validate IOCs in your own environment** before using them for automated blocking, alerting, or incident response to avoid false positives or service disruptions.
+
+**No Warranty & Limitation of Liability**
+All content and code are provided **"as-is"** without any express or implied warranties. The author makes no guarantees regarding the accuracy, completeness, or safety of the materials and assumes no liability for any damages, service outages, data loss, false positives, or unlawful actions resulting from the use or misuse of this repository. You are solely responsible for complying with all applicable local, state, federal, and international laws.
+
+## License
+
+Original scripts and documentation in this repository are licensed under the [MIT License](LICENSE) — © 2026 JMGResearch.

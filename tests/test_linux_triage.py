@@ -702,6 +702,60 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(start("quick", TEST_UID="0"), ["options:"])                                       # no browser as root
         self.assertEqual(start("quick", DISPLAY=""), ["options:"])                                         # no desktop
 
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")
+    def test_update(self):
+        """thor-triage update: takes over what is published, keeps what is not part of it, and never throws away changes."""
+        top = tempfile.mkdtemp(prefix="triage-test-")
+        self.addCleanup(shutil.rmtree, top)
+        published, here, other, tools = (os.path.join(top, name) for name in ("published", "installed here", "other", "bin"))
+        env = dict(os.environ, PATH=tools + ":" + os.environ["PATH"], HOME=top, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="test",
+                   GIT_AUTHOR_EMAIL="test@test.invalid", GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@test.invalid")
+
+        def git(folder, *command):
+            subprocess.run(["git", "-C", folder] + list(command), env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+
+        def content(path, body=None):
+            if body is not None:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write(body)
+            with open(path) as f:
+                return f.read()
+
+        def publish(folder, body, *options):
+            content(os.path.join(folder, "a.txt"), body)
+            git(folder, "add", "-A")
+            git(folder, "commit", "-m", "version " + body, *options)
+
+        def update(folder):
+            done = subprocess.run([os.path.join(folder, "thor-triage.sh"), "update"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            return done.returncode, done.stdout.decode()
+        content(os.path.join(tools, "sudo"), '#!/bin/sh\nexec "$@"\n')
+        os.chmod(os.path.join(tools, "sudo"), 0o755)
+        for folder in (published, other):
+            os.makedirs(os.path.join(folder, "tool"))
+            git(folder, "init")
+            git(folder, "symbolic-ref", "HEAD", "refs/heads/main")
+        shutil.copy(os.path.join(own_hashes.TOP, "thor-triage.sh"), published)
+        publish(published, "1")
+        git(top, "clone", published, here)
+        report, mine = os.path.join(here, "triage-linux", "run-1", "report.html"), os.path.join(here, "a.txt")
+        content(report, "report")
+        publish(published, "2", "--amend")  # Replaces the first version, as after a cleanup of the history.
+        code, shown = update(here)
+        self.assertEqual((code, content(mine), content(report)), (0, "2", "report"))
+        self.assertIn("version 2", shown)
+        publish(published, "3")
+        content(mine, "my change")
+        code, shown = update(here)
+        self.assertEqual((code, content(mine)), (3, "my change"))
+        self.assertIn("a.txt", shown)
+        shutil.copy(os.path.join(own_hashes.TOP, "thor-triage.sh"), os.path.join(other, "tool"))  # A copy inside someone's own repository
+        publish(other, "1")
+        content(os.path.join(other, "a.txt"), "my change")
+        self.assertEqual(update(os.path.join(other, "tool"))[0], 3)
+        self.assertEqual(content(os.path.join(other, "a.txt")), "my change")
+
     def thor(self, body):
         """Runs THOR with a script in its place. Returns the results and what a terminal shows."""
         top = tempfile.mkdtemp(prefix="triage-test-")

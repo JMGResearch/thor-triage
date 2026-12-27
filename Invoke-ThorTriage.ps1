@@ -116,6 +116,8 @@ $script:OwnTexts = @(
     '90ebc8fb55a00d83fad2e61f3cf3b0058e226e06ca79630c745832a72ef5fdcd'  # 2.0 tests/Test-WindowsTriage.ps1
     'fa601e624972153d8567be97d566f916199b9db68a6824773f4830d99133ec84'  # 2.1 Invoke-ThorTriage.ps1
     '3bd9f9c1fff2292bae8432870e69dc4dde2820e24e7b583b6c348f7f4a670895'  # 2.1 tests/Test-WindowsTriage.ps1
+    '2c008ff4d9f37d3aa3bfacd576795411b411e77ffb143f89e192234b9de82dbd'  # 2.2.1 Invoke-ThorTriage.ps1
+    '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # 2.2.1 tests/Test-WindowsTriage.ps1
     '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # tests/Test-WindowsTriage.ps1
 )
 # Libraries that many normal programs bring along under a name that Windows uses too.
