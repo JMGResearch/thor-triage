@@ -1,10 +1,12 @@
 # The Linux jobs check made-up Linux and Windows disks.
 # The Windows jobs plant harmless look-alikes of malware on a machine that is thrown away afterwards, and
 # check that each one is found. Nothing that is planted ever runs.
-# Runs on pull requests, or by hand (Actions > thor-triage > Run workflow).
+# Runs on every push to main, on pull requests, or by hand (Actions > thor-triage > Run workflow).
 name: thor-triage
 
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

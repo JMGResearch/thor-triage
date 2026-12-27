@@ -311,6 +311,7 @@ class DiskTests(unittest.TestCase):
     def test_our_own_files(self):
         """The scripts contain the patterns that they look for, so they have to know each other. Names prove nothing, anyone can use them."""
         self.assertEqual(own_hashes.update(write=False), [], "Run python3 tests/own_hashes.py")
+        self.assertIn("$script:ToolVersion = '%s'\n" % triage.VERSION, own_hashes.read("Invoke-ThorTriage.ps1"), "All scripts have the same version")
         d, names = self.disk, ("linux-triage.py", "windows-disk.py", "scan-disk.sh", "thor-triage.sh", "tests/test_linux_triage.py")
         for name in names:
             with open(os.path.join(own_hashes.TOP, name), "rb") as f:

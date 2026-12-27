@@ -74,7 +74,7 @@ Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
 $PSNativeCommandUseErrorActionPreference = $false
 
-$script:ToolVersion = '2.1.1'
+$script:ToolVersion = '2.3.2'
 $script:ScriptDir = $PSScriptRoot
 $script:Coverage = New-Object System.Collections.ArrayList
 $script:Findings = New-Object System.Collections.ArrayList
@@ -120,6 +120,8 @@ $script:OwnTexts = @(
     '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # 2.2.1 tests/Test-WindowsTriage.ps1
     '8bb1f214e66f20533ea7d1baf8b0b95d40ada92b5b27697cd6a0bb635cc459b8'  # 2.3.0 Invoke-ThorTriage.ps1
     '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # 2.3.0 tests/Test-WindowsTriage.ps1
+    '2a5560fe4b2db44eb5e4ac27fcdb9a7b9109e556186ed2ac542b6e65cca4b4a7'  # 2.3.1 Invoke-ThorTriage.ps1
+    '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # 2.3.1 tests/Test-WindowsTriage.ps1
     '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # tests/Test-WindowsTriage.ps1
 )
 # Libraries that many normal programs bring along under a name that Windows uses too.

@@ -82,7 +82,7 @@ try:
 except ImportError:
     sqlite3 = None
 
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 KEY_FILE = "/etc/thor-triage.key"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYSTEM_DIRS = ("/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/lib32/")
@@ -2248,12 +2248,20 @@ OWN_FILES = {
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # 2.3.0 tests/own_hashes.py
     "5619ef89a748cf15499722d1c34e2e2aba1c87f99bc87ef6d54dda23c9123f26",  # 2.3.0 tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.3.0 tests/test_windows_disk.py
+    "1550de9c9cedbf870090227e4153e48b1e8cd8b9136967ebfd4c96e3468bc19b",  # 2.3.1 linux-triage.py
+    "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # 2.3.1 scan-disk.sh
+    "5a647776fa04a92bb3ef233e51c35f506dcb1dcc416750738405e10458c45065",  # 2.3.1 thor-triage.sh
+    "13c0681639368c222cbd2205ed6fcf22fcd16014ddf9ab6d253d7f327b1afe9e",  # 2.3.1 windows-disk.py
+    "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # 2.3.1 tests/fake_windows.py
+    "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # 2.3.1 tests/own_hashes.py
+    "8698c922809fe7aeac72e7f731deabe7c16c019b90139d09834ce769d85417b8",  # 2.3.1 tests/test_linux_triage.py
+    "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.3.1 tests/test_windows_disk.py
     "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # scan-disk.sh
     "5a647776fa04a92bb3ef233e51c35f506dcb1dcc416750738405e10458c45065",  # thor-triage.sh
-    "39c7cb66b2b3df89d0e185a4c017b5a6202763a34a7ac58ac2b9be603cecaf93",  # windows-disk.py
+    "8ea1caf666163425b31d426bef3e1fe41eddfb5355c64e650348b040e95aaa6e",  # windows-disk.py
     "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # tests/fake_windows.py
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # tests/own_hashes.py
-    "8698c922809fe7aeac72e7f731deabe7c16c019b90139d09834ce769d85417b8",  # tests/test_linux_triage.py
+    "92cc77c3ca479c280a84cb3c2d887417d54b37bb138a5c5d6267a912732115d0",  # tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # tests/test_windows_disk.py
 }
 

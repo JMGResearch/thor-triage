@@ -139,7 +139,7 @@ powershell -ExecutionPolicy Bypass -File .\tests\Test-WindowsTriage.ps1
 
 The scripts contain the patterns that they look for. To not report each other or their tests, they know the hashes of these files. After you changed one, run `python3 tests/own_hashes.py`.
 
-GitHub runs the tests for pull requests, or by hand, on Ubuntu 22.04 and 24.04, Windows Server 2022 and 2025 and Windows 11. There the Windows test also gets `-Plant`: it plants harmless look-alikes of malware and checks that each one is found. Only use that on a machine you can throw away. The Linux script was also run in containers with Kali, Debian, Fedora, Arch, openSUSE, AlmaLinux and Alpine. What `windows-disk.py` reads from a disk was compared with what Windows says about the same disk, on the same three versions of Windows.
+GitHub runs the tests for every push to `main`, for pull requests, or by hand, on Ubuntu 22.04 and 24.04, Windows Server 2022 and 2025 and Windows 11. There the Windows test also gets `-Plant`: it plants harmless look-alikes of malware and checks that each one is found. Only use that on a machine you can throw away.
 
 ## Disclaimer
 
