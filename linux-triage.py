@@ -4,6 +4,7 @@
 Run it as root on the Linux PC you want to check:
 
     sudo python3 -I linux-triage.py
+    sudo python3 -I linux-triage.py --originals   # also compare packages with the originals from Kali, Debian or Ubuntu
     sudo python3 -I linux-triage.py --thor        # also run THOR Lite (can take hours)
 
 -I stops Python from loading modules out of the current folder as root.
@@ -54,6 +55,7 @@ import grp
 import gzip
 import hashlib
 import html
+import http.client
 import importlib.util
 import ipaddress
 import json
@@ -67,8 +69,12 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -82,7 +88,7 @@ try:
 except ImportError:
     sqlite3 = None
 
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 KEY_FILE = "/etc/thor-triage.key"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYSTEM_DIRS = ("/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/lib32/")
@@ -184,7 +190,8 @@ ATTACK = {"Rootkit": "T1014", "Kernel": "T1547.006", "Service": "T1543.002", "Cr
 ADVICE = {
     "Rootkit": "Do not trust this system to check itself. Switch it off, start from a live USB and run this script with --disk.",
     "Process": "Note the program's path and connections before you stop it. Check the path under File and in the evidence folder.",
-    "Package": "Reinstall the named package from your distribution, then run this check again. If it changes back, treat the PC as compromised.",
+    "Package": "Did you, or a program that you know, change this file? If not, treat the PC as compromised: copy the file to another computer, then check "
+               "the disk from another system with --disk. If so, reinstall the package to get the original back.",
     "Account": "Remove accounts and rules you did not create. Change passwords from another device.",
     "SSH key": "Remove keys you do not recognise, and check when they were added in the Timeline.",
     "Service": "Look at the file the service starts. Disable it only after you have a copy.",
@@ -193,6 +200,8 @@ ADVICE = {
     "Remote access": "If you did not install it, someone else may be able to use this PC. Disconnect it from the network first.",
     "File": "Look the SHA256 up on VirusTotal. A file nobody has seen is not proof either way.",
     "Sign-in": "Change the password from another device and switch SSH to keys only.",
+    "THOR": "The reason says what is proven about each file and program. Look the SHA256 of a file up on VirusTotal. If a program only had something open, close it "
+            "and run this again.",
 }
 
 
@@ -211,13 +220,16 @@ class TimeUp(Exception):
 class State(object):
     def __init__(self):
         self.coverage, self.findings, self.reviewed, self.partial = [], [], [], []
+        self.note = ""            # what the check that runs now wants to say in "What was checked"
         self.evidence = {}
         self.keep = {}            # extra evidence files: name -> bytes, written when the check ends
         self.events = []          # (time, what, detail) for the timeline
         self.candidates = {}      # path -> set of origins
         self.owned = None         # files that belong to a package
         self.checksums = {}       # path -> MD5 recorded by its package
-        self.diverted = set()     # paths where dpkg-divert swapped the file
+        self.diverted = {}        # path where dpkg-divert swapped the file -> (where the other one is, package that did it)
+        self.originals = {}       # path -> what the original packages have there: MD5 of a file, or where a link leads
+        self.unproven = {}        # path -> package that could not be compared with its original
         self.mounts = []          # (folder, file system type)
         self.bpf_pids = set()     # processes that hold eBPF programs
         self.iocs = None
@@ -233,6 +245,9 @@ class State(object):
         self.root_fd = self.finders = None
         self.windows = None       # windows-disk.py, when the disk holds Windows
         self.conda = {}
+        self.proxies = {}
+        self.silent = collections.Counter()  # server -> how often in a row it did not answer
+        self.toolkit_proven = False
         self.stopped = 0
         self.abort = False
         self.baseline_note = "The baseline comparison did not run."
@@ -341,13 +356,13 @@ def run(cmd, timeout=120, ok=(0,)):
     return text(p.stdout)
 
 
-def parallel(func, jobs):
+def parallel(func, jobs, threads=0):
     """Run func on every job in threads. When the check runs out of time, drop the jobs still waiting."""
     stop = []
 
     def guarded(job):
         return None if stop else func(job)
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 2)) as pool:
+    with ThreadPoolExecutor(threads or min(8, os.cpu_count() or 2)) as pool:
         try:
             return list(pool.map(guarded, jobs))
         except BaseException:
@@ -593,7 +608,7 @@ def check(name, func, minutes=5, scope="files"):
     scope: "live" needs the running system, "files" looks at its files (or those on the mounted disk),
     "results" only works with what other checks collected."""
     log(name + " ...")
-    S.partial, S.keep = [], {}
+    S.partial, S.keep, S.note = [], {}, ""
     start = time.time()
     items, detail, status, gap = [], "", "OK", True
     try:
@@ -622,6 +637,8 @@ def check(name, func, minutes=5, scope="files"):
         status, detail = "PARTIAL", "; ".join(S.partial[:3])
         if len(S.partial) > 3:
             detail += "; and %d more" % (len(S.partial) - 3)
+    if status in ("OK", "PARTIAL"):
+        detail = ". ".join(filter(None, (S.note, detail)))
     S.evidence[name] = items
     if status in ("OK", "PARTIAL"):
         save_json(os.path.join(S.evidence_dir, re.sub(r"\W+", "-", name.lower()) + ".json"), items)
@@ -651,11 +668,42 @@ def injected_code(pid):
     return out
 
 
+def changed_code(pid):
+    """Programs and libraries whose code is not the same in the memory of a process as in the file: path -> number of bytes."""
+    out, areas, area = {}, [], None
+    for line in text(read_bytes("/proc/%d/smaps" % pid, 256 << 20)).split("\n"):
+        if not line[:1].isupper():  # A new area begins, such as: 7f1200000000-7f1200021000 r-xp 00026000 08:01 1234 /usr/lib/libc.so.6
+            f = line.split(None, 5)
+            area = f if len(f) == 6 and f[1][2:] == "xp" and f[4] != "0" else None
+        elif area and line.startswith("Anonymous:") and int(line.split()[1]):  # The process has its own copy of some of it.
+            areas.append(area)
+    for place, _, offset, _, _, path in areas:
+        if re.search(r"\.(dll|exe|drv|sys|ocx|cpl)$", path, re.I):
+            continue  # Wine has to adapt Windows programs when it loads them.
+        start, end = (int(n, 16) for n in place.split("-"))
+        try:
+            f = open("/proc/%d/map_files/%x-%x" % (pid, start, end), "rb")
+        except PermissionError:  # as in a container
+            f = open("/proc/%d/root%s" % (pid, path), "rb")
+        with f, open("/proc/%d/mem" % pid, "rb", buffering=0) as memory:
+            f.seek(int(offset, 16))
+            memory.seek(start)
+            while start < end:
+                now = memory.read(min(1 << 20, end - start))
+                then = f.read(len(now)).ljust(len(now), b"\0")
+                if now != then:
+                    out[path] = out.get(path, 0) + sum(a != b for a, b in zip(now, then))
+                if not now:
+                    break
+                start += len(now)
+    return out
+
+
 def get_processes():
     own_ns = os.readlink("/proc/self/ns/mnt")
     boot = float(re.search(r"^btime (\d+)", read("/proc/stat"), re.M).group(1))
     tick = os.sysconf("SC_CLK_TCK")
-    denied = 0
+    denied, hooked = 0, {}
     for pid in sorted(int(d) for d in os.listdir("/proc") if d.isdigit()):
         base = "/proc/%d/" % pid
         try:
@@ -676,7 +724,7 @@ def get_processes():
         except OSError:
             pass  # Kernel threads have no program file.
         preload = next((e for e in env if e.startswith(("LD_PRELOAD=", "LD_AUDIT="))), "")
-        name = status.get("Name", "")
+        name, changed = status.get("Name", ""), {}
         kernel = not exe and (pid == 2 or ppid == 2)
         label = "%s (PID %d)" % (name, pid)
         started = boot + float(fields[19]) / tick
@@ -716,6 +764,11 @@ def get_processes():
                 java = program == "java" or os.path.exists(os.path.dirname(exe) + "/java")
                 finding(30 if java else 55, "Process", "Runs code from a temporary place: " + label, "; ".join(sorted(code)[:5]),
                         "Java and packed Python programs do this. Otherwise it can be injected code", "T1055")
+        if exe and os.geteuid() == 0:
+            with contextlib.suppress(OSError, ValueError):  # It exited meanwhile.
+                changed = changed_code(pid)
+            for path, size in changed.items():
+                hooked.setdefault(path, {})[name] = size
         if not kernel:
             check_command(cmd, "Process", label)
         if REMOTE_TOOLS.match(program) or REMOTE_TOOLS.match(name):
@@ -732,7 +785,11 @@ def get_processes():
             if re.search(r"^\S*sh\s(.*\s)?-\w*i\b", cmd) and not re.search(r"\s-\w*c\b", cmd) and stdio.get("0", "").startswith("pipe:"):
                 finding(60, "Process", "Interactive shell without a terminal: " + label, cmd, "Its input comes from another program. Remote shells work this way")
         yield {"pid": pid, "ppid": ppid, "name": name, "user": user_name(uid), "exe": exe, "command": cmd, "container": not same_ns,
-               "net": net, "preload": preload, "tracer": tracer, "stdio": stdio, "started": when(started), "epoch": started}
+               "net": net, "preload": preload, "tracer": tracer, "stdio": stdio, "started": when(started), "epoch": started, "changed_code": changed}
+    for path, names in sorted(hooked.items()):
+        finding(40 if "nvidia" in path.lower() else 85 if PASSWORD_PROGRAMS & set(names) else 60, "Process", "Code was changed in memory: " + os.path.basename(path),
+                "%s\nin %s" % (path, some(sorted(names))), "%d bytes are not the ones from the file. Debuggers, game overlays and some graphics drivers do this, "
+                "but also programs that listen in on others" % max(names.values()), "T1055")
     if denied:
         partial("%d processes not fully readable%s" % (denied, "" if os.geteuid() == 0 else " without root"))
 
@@ -1782,18 +1839,50 @@ real.cache = {}
 
 def dpkg_files():
     """Debian, Ubuntu, Kali."""
-    for path in glob.glob("/var/lib/dpkg/info/*.list"):
-        for line in content(path, 256 << 20).splitlines():
-            yield "", line, "", ""
-    if os.path.exists("/var/lib/dpkg/diversions"):
-        rows = read("/var/lib/dpkg/diversions", 64 << 20).splitlines()  # three lines each: from, to, package
-        for original, moved in ((rows[i], rows[i + 1]) for i in range(0, len(rows) - 1, 3)):
-            S.diverted.add(real(original))
-            yield "", moved, "", ""
-    for path in glob.glob("/var/lib/dpkg/info/*.md5sums"):
-        for line in content(path, 256 << 20).splitlines():
-            md5, _, name = line.partition("  ")
-            yield os.path.basename(path)[:-8], "/" + name, "md5", md5
+    installed = installed_packages()
+    if os.path.exists(DPKG + "diversions"):
+        rows = read(DPKG + "diversions", 64 << 20).splitlines()  # three lines each: from, to, package
+        for original, moved, owner in zip(rows[0::3], rows[1::3], rows[2::3]):
+            S.diverted[real(original)] = (moved, owner)
+    for (name, _, _), info in installed.items():
+        for path in dpkg_list(info, "list").split("\n"):
+            yield name, installed_at(path, name), "", ""
+        for path, md5 in checksum_list(dpkg_list(info, "md5sums")).items():
+            yield name, installed_at(path, name), "md5", md5
+
+
+def installed_packages():
+    """(name, version, architecture) -> how the names of its files in /var/lib/dpkg/info begin. Lists of other packages there prove nothing."""
+    out = {}
+    for block in read(DPKG + "status", 256 << 20).split("\n\n"):
+        f = dict(re.findall(r"(?m)^(Package|Status|Version|Architecture): (.+)$", block))
+        if f.get("Status", "").split()[-1:] not in ([], ["not-installed"], ["config-files"], ["half-installed"]):
+            both = "%s:%s" % (f["Package"], f.get("Architecture", ""))
+            out[f["Package"], f.get("Version", ""), f.get("Architecture", "")] = both if os.path.exists(DPKG + "info/%s.list" % both) else f["Package"]
+    return out
+
+
+def dpkg_list(info, kind):
+    """What dpkg wrote down about a package. Some have no checksums."""
+    path = DPKG + "info/%s.%s" % (info, kind)
+    return content(path, 256 << 20) if kind == "list" or os.path.lexists(path) else ""
+
+
+def installed_at(path, package):
+    """Where dpkg put this file of a package. Other packages and administrators can tell it to use another name."""
+    here = real(path)
+    moved, by = S.diverted.get(here, ("", package))
+    return here if by == package else real(moved)
+
+
+def checksum_list(raw):
+    """path -> MD5"""
+    out = {}
+    for line in raw.split("\n"):
+        md5, _, name = line.partition("  ")
+        if name:
+            out["/" + re.sub(r"^\.?/", "", name)] = md5
+    return out
 
 
 def pacman_files():
@@ -1893,7 +1982,7 @@ def rpm_files():
 # Files worth comparing with their package: programs, libraries, sign-in modules, and what starts by itself.
 WATCHED = re.compile(r"/usr/s?bin/|/s?bin/|/usr/(local/)?(games|libexec)/|/(usr/)?lib(32|64)?/([^/]+-linux-[^/]+/)?[^/]+\.so[.\d]*$|/security/pam_[^/]+$|"
                      r"/usr/lib/(systemd|udev|openssh|sudo|polkit-1|policykit-1|dbus-1\.0|modprobe\.d|apt)/|/usr/lib/python3\.\d+/[^/]+\.py$|"
-                     r"/usr/share/(polkit-1|dbus-1)/|/boot/vmlinuz|/etc/init\.d/")
+                     r"/usr/share/(polkit-1|dbus-1)/|/boot/vmlinuz|/etc/init\.d/|/(usr/)?lib/modules/.*\.ko")
 
 
 def get_packages():
@@ -1934,11 +2023,18 @@ def get_packages():
     for target, error in filter(None, parallel(compare_file, sorted(jobs))):
         if error:
             unreadable.append(target)
-        elif target not in S.diverted:
+        else:
             finding(85, "Package", "System file was changed: " + os.path.basename(target), target,
                     "It no longer matches package %s. Reinstall the package to compare" % jobs[target])
             file_event(target, "system file changed")
             yield {"package": jobs[target], "file": target, "change": "checksum differs"}
+    for path, (moved, by) in sorted(S.diverted.items()):
+        with contextlib.suppress(OSError):
+            if WATCHED.match(path) and os.path.isfile(path) and not S.checksums.get(os.path.realpath(path)):
+                finding(60, "Package", "System file was replaced: " + os.path.basename(path), path,
+                        "The one from its package was moved to %s %s. No package says what the new one should be" % (moved, "by hand" if by == ":" else "by package " + by),
+                        sha256=file_hash(path))
+                yield {"package": by, "file": path, "change": "replaced"}
     if unreadable:
         partial("%d system files not readable, e.g. %s" % (len(unreadable), unreadable[0]))
     log("compared %d system files with their packages" % len(jobs))
@@ -1950,6 +2046,302 @@ def same_as_package(path):
     if not known:
         return None
     return any(file_hash(path, kind) == digest for kind, digest in known)
+
+
+# ---------------------------------------------------------------- originals from the distribution's server
+# Nothing on a PC can prove that its own package database is right, so this part gets the originals from outside. The addresses
+# and the fingerprints of the signing keys stand here, because the ones on the PC could have been changed. Kali, Debian and
+# Ubuntu publish these fingerprints on their web sites.
+SERVERS = {  # address, releases ({0} is the code name) and the parts of each
+    "kali": [("https://kali.download/kali", "kali-rolling kali-last-snapshot", "main contrib non-free non-free-firmware")],
+    "debian": [("https://deb.debian.org/debian", "{0} {0}-updates {0}-backports", "main contrib non-free non-free-firmware"),
+               ("https://security.debian.org/debian-security", "{0}-security", "main contrib non-free non-free-firmware")],
+    "ubuntu": [("https://archive.ubuntu.com/ubuntu", "{0} {0}-updates {0}-security {0}-backports", "main universe restricted multiverse")]}
+ARCHIVE_KEYS = {
+    "827C8569F2518CC677FECA1AED65462EC8D5E4C5", "44C6513A8E4FB3D30875F758ED444FF07D8D0BF6",  # Kali
+    "1F89983E0081FDE018F3CC9673A4F27B8DD47936", "AC530D520F2F3269F5E98313A48449044AAD5C5D", "A4285295FC7B1A81600062A9605C66F00D6C9793",  # Debian 11
+    "B8B80B5B623EAB6AD8775C45B7C5D7D6350947F8", "05AB90340C0C5E797F44A8C8254CF3B5AEC0A8F0", "4D64FEC119C2029067D6E791F8D2585B8783D481",  # Debian 12
+    "04B54C3CDCA79751B16BC6B5225629DF75B188BD", "5E04A1E3223A19A20706E20F9904613D4CCE68C6", "41587F7DB8C774BCCF131416762F67A0B2C39DE4",  # Debian 13
+    "790BC7277767219C42C86F933B4FE6ACC0B21F32", "F6ECB3762474EDA9D21B7022871920D1991BC93C"}  # Ubuntu
+# What signing in, starting up, updates and this check itself depend on. These packages are compared completely.
+CRITICAL = re.compile(
+    r"(bash|dash|zsh|(rust-)?coreutils|diffutils|findutils|grep|sed|[gm]awk|util-linux|mount|login|passwd|sudo(-rs)?|openssh-(client|server|sftp-server)|"
+    r"procps|psmisc|lsof|net-tools|iproute2|kmod|systemd(-sysv)?|udev|dbus(-bin|-daemon)?|polkitd|pkexec|policykit-1|cron(-daemon-common)?|libc6|libc-bin|libc-gconv-\S+|"
+    r"libpam(0g|0t64|-modules|-modules-bin|-runtime|-systemd)|libselinux1|libssl[\w.]+|libcrypt1|libkeyutils1|liblzma5|zlib1g|libsystemd(0|-shared)|libudev1|"
+    r"apt|libapt-pkg[\w.]+|dpkg|sqv|gpgv|tar|python3(\.\d+)?(-minimal)?|libpython3(\.\d+)?-(stdlib|minimal)|git|ca-certificates|\w+(-archive)?-keyring)$")
+DPKG = "/var/lib/dpkg/"
+CONNECTIONS = threading.local()
+
+
+def known_keys():
+    """The distribution's signing keys, taken from the keyrings on this PC. A key that has the right fingerprint cannot be forged."""
+    keys = b""
+    for path in sorted({os.path.realpath(p) for p in glob.glob("/usr/share/keyrings/*-archive-keyring.*")}):
+        data, place, keep = read_bytes(path), 0, False
+        while place < len(data):
+            start, head = place, data[place]
+            if head & 0x40:  # the new way to write how long a part is, and the old one
+                kind, size, place = head & 63, data[place + 1], place + 2
+                if 192 <= size < 224:
+                    size, place = ((size - 192) << 8) + data[place] + 192, place + 1
+                elif size == 255:
+                    size, place = int.from_bytes(data[place:place + 4], "big"), place + 4
+            else:
+                digits = 1 << (head & 3)
+                kind, size, place = (head >> 2) & 15, int.from_bytes(data[place + 1:place + 1 + digits], "big"), place + 1 + digits
+            body, place = data[place:place + size], place + size
+            if kind == 6:  # A new key begins.
+                keep = body[:1] == b"\x04" and hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper() in ARCHIVE_KEYS
+            if keep:
+                keys += data[start:place]
+    return keys
+
+
+def offered_packages(folder, distribution, code_name, names):
+    """Let apt get the signed package lists into a folder of our own, without using any of its settings on this PC.
+    Returns (name, version, architecture) -> (address, SHA256)."""
+    keys = known_keys()
+    if not keys:
+        raise RuntimeError("the signing keys of %s are not on this PC" % distribution.title())
+    write_file(folder + "/keys.gpg", keys)
+    servers = SERVERS[distribution]
+    if distribution == "ubuntu" and os.uname().machine not in ("x86_64", "i686"):
+        servers = [("http://ports.ubuntu.com/ubuntu-ports",) + servers[0][1:]]
+    write_file(folder + "/sources.list", "".join(
+        "deb [signed-by=%s/keys.gpg] %s %s %s\n" % (folder, address, release, parts)
+        for address, releases, parts in servers for release in releases.format(code_name).split()))
+    S.proxies = dict(re.findall(r'(?m)^Acquire::(https?)::Proxy "([^"]+)";', run(["apt-config", "dump"])), **urllib.request.getproxies())
+    write_file(folder + "/empty", "")
+    write_file(folder + "/apt.conf", "".join('%s "%s";\n' % setting for setting in [
+        ("Dir::Etc::Main", "/dev/null"), ("Dir::Etc::Parts", "/dev/null"), ("Dir::Etc::SourceList", folder + "/sources.list"),
+        ("Dir::Etc::SourceParts", "/dev/null"), ("Dir::Etc::Trusted", "/dev/null"), ("Dir::Etc::TrustedParts", "/dev/null"),
+        ("Dir::State::Lists", folder + "/lists"), ("Dir::State::Status", folder + "/empty"), ("Dir::Cache", folder + "/cache"),
+        ("APT::Sandbox::User", "root"), ("Acquire::Languages", "none"), ("Acquire::GzipIndexes", "false"), ("Acquire::Retries", "2"),
+        ("Acquire::http::Timeout", "30"), ("Acquire::https::Timeout", "30")]
+        + [("Acquire::%s::Proxy" % kind, address) for kind, address in S.proxies.items() if kind in ("http", "https")]))
+    os.makedirs(folder + "/lists/partial")
+    os.makedirs(folder + "/cache/archives/partial")
+    apt = subprocess.run(["apt-get", "update"], env=dict(os.environ, APT_CONFIG=folder + "/apt.conf"), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    lists = glob.glob(folder + "/lists/*_Packages")
+    if not lists:
+        problems = re.findall(r"(?m)^[EW]: (.+)$", text(apt.stdout))
+        raise RuntimeError("no package lists from %s: %s" % (servers[0][0], problems[0] if problems else "apt-get ended with %d" % apt.returncode))
+    out = {}
+    for path in lists:
+        address = next(a for a, _, _ in servers if os.path.basename(path).startswith(a.split("://")[1].replace("/", "_") + "_dists_"))
+        fields = {}
+        with open(path, "rb") as f:  # Up to 100 MB each, so line by line.
+            for line in f:
+                if line == b"\n":
+                    if fields.get("Package") in names:
+                        out[fields["Package"], fields["Version"], fields["Architecture"]] = (address + "/" + fields["Filename"], fields["SHA256"])
+                    fields = {}
+                elif line.startswith((b"Package: ", b"Version: ", b"Architecture: ", b"Filename: ", b"SHA256: ")):
+                    key, _, value = text(line).partition(": ")
+                    fields[key] = value.strip()
+    return out
+
+
+def from_server(url, size=None):
+    """The first bytes of a file on a server, or all of it. Each thread keeps its connection open, because thousands of files follow."""
+    place, problem = urllib.parse.urlsplit(url), None
+    secure = place.scheme == "https"
+    for wait in (1, 5, 0):
+        if S.silent[place.netloc] > 20:
+            raise OSError("%s does not answer" % place.netloc)
+        try:
+            line = CONNECTIONS.__dict__.get(place.netloc)
+            if not line:
+                kind = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+                proxy = "" if urllib.request.proxy_bypass(place.hostname) else S.proxies.get(place.scheme)
+                if proxy:
+                    via = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
+                    line = kind(via.hostname, via.port, timeout=30)
+                    password = urllib.parse.unquote("%s:%s" % (via.username, via.password or "")).encode()
+                    line.set_tunnel(place.hostname, place.port or (443 if secure else 80),
+                                    {"Proxy-Authorization": "Basic " + base64.b64encode(password).decode()} if via.username else {})
+                else:
+                    line = kind(place.hostname, place.port, timeout=30)
+                CONNECTIONS.__dict__[place.netloc] = line
+            line.request("GET", urllib.parse.quote(place.path), headers=dict({"User-Agent": "thor-triage"}, **{"Range": "bytes=0-%d" % (size - 1)} if size else {}))
+            answer = line.getresponse()
+            S.silent[place.netloc] = 0
+            if answer.status == 206 or answer.status == 200 and not size:
+                return answer.read()
+            if answer.status == 200:  # This server always sends everything.
+                try:
+                    return answer.read(size)
+                finally:
+                    CONNECTIONS.__dict__.pop(place.netloc).close()
+            answer.read()
+            if answer.status in (301, 302, 303, 307, 308):
+                return from_server(urllib.parse.urljoin(url, answer.headers["Location"]), size)
+            problem = "%s answered %d" % (place.netloc, answer.status)
+            if answer.status == 404:
+                break
+        except (OSError, http.client.HTTPException) as e:
+            problem = "%s: %s" % (place.netloc, e or type(e).__name__)
+            S.silent[place.netloc] += 1
+            line = CONNECTIONS.__dict__.pop(place.netloc, None)
+            if line:
+                line.close()
+        time.sleep(wait)
+    raise OSError(problem)
+
+
+def older_original(package, distribution):
+    """Address of a version that the server no longer has. Debian and Ubuntu keep them all, and Kali takes most packages from Debian."""
+    name, version, architecture = package
+    if distribution == "ubuntu":
+        return "https://launchpad.net/ubuntu/+archive/primary/+files/%s_%s_%s.deb" % (name, version.split(":", 1)[-1], architecture)
+    known = json.loads(text(from_server("https://snapshot.debian.org/mr/binary/%s/%s/binfiles" % (name, version))))
+    return "https://snapshot.debian.org/file/" + next(r["hash"] for r in known["result"] if r["architecture"] == architecture)
+
+
+def in_package(deb, part):
+    """Go through the files of a package: --ctrl-tarfile for its own lists and scripts, --fsys-tarfile for what it installs."""
+    unpack = subprocess.Popen(["dpkg-deb", part, deb], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        with tarfile.open(fileobj=unpack.stdout, mode="r|") as tar:
+            for member in tar:
+                yield "/" + re.sub(r"^\.?/", "", member.name), member, tar
+    finally:
+        unpack.stdout.close()
+        unpack.wait()
+
+
+def content_of(path):
+    """What can be compared: the MD5 of a file, or where a link leads."""
+    return "-> " + os.readlink(path) if os.path.islink(path) else file_hash(path, "md5")
+
+
+def compare_package(package, info, address, sha256, folder, whole):
+    """Compare the lists of one package with its original, and note in S.originals what its files should be. The checksums for
+    that come from its original list or, if whole, from the original files themselves."""
+    name, version, _ = package
+    deb, bad = "%s/%d.deb" % (folder, threading.get_ident()), {}
+
+    def get(size=None):
+        data = from_server(address, size)
+        if data[:8] != b"!<arch>\n":
+            raise OSError("no package at " + address)
+        if sha256 and not size and hashlib.sha256(data).hexdigest() != sha256:
+            raise OSError("the download is not the file from the signed list")
+        write_file(deb, data)
+        return data
+    data = get(None if whole else 8192)
+    lists_end = 132 + int(data[120:130])  # The lists come first in the file, and here it says how long they are.
+    if len(data) < lists_end:
+        get(lists_end)
+    lists = {path: tar.extractfile(member).read() for path, member, tar in in_package(deb, "--ctrl-tarfile") if member.isreg()}
+    listed = checksum_list(plain(lists.get("/md5sums", b"")))
+    settings = {line.split()[-1] for line in text(lists.get("/conffiles", b"")).split("\n") if line.strip()}
+    files = dict(listed)
+    if whole:
+        for path, member, tar in in_package(deb, "--fsys-tarfile"):
+            if member.isreg():
+                files[path] = stream_hash(tar.extractfile(member), "md5")
+            elif member.islnk():
+                files[path] = files["/" + re.sub(r"^\.?/", "", member.linkname)]
+            elif member.issym():
+                files[path] = "-> " + member.linkname
+            else:
+                files[path] = ""
+    ours = checksum_list(dpkg_list(info, "md5sums"))
+    wrong = sorted(path for path in set(listed) | set(ours) if listed.get(path) != ours.get(path))
+    if wrong:
+        bad[DPKG + "info/%s.md5sums" % info] = "This checksum list was changed on this PC, which hides changed files. Different: " + some(wrong, 3)
+    for path in dpkg_list(info, "list").split("\n"):
+        here = installed_at(path, name)
+        if path not in files and path not in settings and not path.startswith("/etc/") and os.path.isfile(here) and not os.path.islink(here):
+            bad[here] = "It is on the file list of package %s, but the original package does not have it" % name
+    if not whole and (bad or not listed):
+        return compare_package(package, info, address, sha256, folder, True)  # Some packages have no checksums, or not all.
+    hidden = {installed_at(path, name) for path in wrong}
+    for path in hidden:
+        S.checksums.pop(path, None)
+    files = {installed_at(path, name): should for path, should in files.items() if should and path not in settings and not path.startswith(("/etc/", "/var/"))}
+    for path, should in files.items():
+        S.originals.setdefault(path, []).append(should)
+    return {"package": name, "version": version, "compared": "every file" if whole else "checksum list",
+            "original": urllib.parse.urlsplit(address).netloc, "different": bad, "hidden": hidden, "files": files}
+
+
+def get_originals():
+    """Compare all files of packages with the originals from the distribution's server."""
+    if not ARGS.originals:
+        raise NotNeeded("add --originals to run it")
+    system = dict(re.findall(r'(?m)^(ID|VERSION_CODENAME)="?([\w.\-]+)', read("/etc/os-release")))
+    distribution = system.get("ID", "")
+    if distribution not in SERVERS:
+        raise NotNeeded("only for Kali, Debian and Ubuntu")
+    installed, rows, good, failed = installed_packages(), [], set(), []
+    folder = tempfile.mkdtemp(prefix="thor-triage-", dir="/var/tmp")
+    try:
+        progress("Original packages: getting the signed lists")
+        offered = offered_packages(folder, distribution, system.get("VERSION_CODENAME", ""), {name for name, _, _ in installed})
+        names = {name for name, _, _ in offered}
+
+        def compare(package):
+            try:
+                address, sha256 = offered.get(package) or (older_original(package, distribution), "")
+                rows.append(compare_package(package, installed[package], address, sha256, folder, bool(CRITICAL.match(package[0]))))
+                good.add(package)
+            except (OSError, ValueError, KeyError, StopIteration, tarfile.TarError) as e:
+                if package in offered:
+                    failed.append("%s (%s)" % (package[0], e))
+            progress("Original packages: %d of %d" % (len(rows) + len(failed), len(jobs)))
+        jobs = sorted((p for p in installed if p in offered or p[0] in names and CRITICAL.match(p[0])), key=lambda p: not CRITICAL.match(p[0]))
+        parallel(compare, jobs, 8)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    older = sorted(p[0] for p in installed if p not in offered and p[0] in names and p not in good)
+    foreign = sorted({name for name, _, _ in installed if name not in names})
+    for package, info in installed.items():
+        if package not in good:
+            for path in dpkg_list(info, "list").split("\n"):
+                S.unproven[installed_at(path, package[0])] = package[0]
+
+    def compare_files(row):
+        """Now that it is known what all packages have, because some files are in more than one."""
+        for path in row["files"]:
+            should = S.originals[path]
+            with contextlib.suppress(OSError):  # Small systems delete manuals, for example.
+                # dpkg leaves a folder alone that has the name of a link.
+                if content_of(path) not in should if os.path.islink(path) or not os.path.isdir(path) else not should[0].startswith("-> "):
+                    row["different"][path] = "It is not the file from package %s %s%s" % (
+                        row["package"], row["version"], ". Package %s replaced it" % S.unproven[path] if path in S.unproven else "")
+        progress("Original packages: comparing the files of " + row["package"])
+        row["files"], row["hidden"] = len(row["files"]), sorted(row["hidden"])
+    parallel(compare_files, rows)
+    found = {path: (why, row) for row in rows for path, why in row["different"].items()}
+    S.findings = [f for f in S.findings if f["target"] not in found or f["category"] != "Package"]  # said better below
+    groups = {}
+    for path, (why, row) in sorted(found.items()):
+        S.checksums.pop(path, None)
+        score = 95 if WATCHED.match(path) or path.startswith(DPKG) or path in row["hidden"] else 60 if path in S.unproven or path.startswith("/usr/share/") else 85
+        groups.setdefault((score, row["package"]), []).append((path, why, row["original"]))
+    for (score, package), files in sorted(groups.items()):
+        if len(files) > 3:
+            finding(score, "Package", "Not the originals: files of package " + package, "\n".join(path for path, _, _ in files[:20]) + "\nand more" * (len(files) > 20),
+                    "%d files. %s. Compared with the originals from %s" % ((len(files),) + files[0][1:]))
+        else:
+            for path, why, server in files:
+                finding(score, "Package", "Not the original: " + os.path.basename(path), path, "%s. Compared with the original from %s" % (why, server))
+    S.note = "%d packages with %d files compared with the originals from %s" % (len(rows), sum(r["files"] for r in rows), distribution.title())
+    if older:
+        partial("%d not compared, because the server does not have the installed version. After an update it should: %s" % (len(older), some(older)))
+    if failed:
+        partial("%d not compared: %s" % (len(failed), some(failed)))
+    if foreign:
+        finding(50, "Package", "%d packages are not from %s" % (len(foreign), distribution.title()), some(foreign, 50),
+                "There is no original to compare them with, so check that you installed them")
+    return rows
+
+
+def some(names, most=8):
+    return ", ".join(names[:most]) + (" and %d more" % (len(names) - most) if len(names) > most else "")
 
 
 def file_capabilities(path):
@@ -2140,12 +2532,16 @@ def look_at_file(path, name, info, owned):
     return row
 
 
-def file_hash(path, kind="sha256"):
+def stream_hash(f, kind):
     h = hashlib.new(kind, usedforsecurity=False) if sys.version_info >= (3, 9) else hashlib.new(kind)
-    with open(path, "rb", opener=opener) as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
+    for block in iter(lambda: f.read(1 << 20), b""):
+        h.update(block)
     return h.hexdigest()
+
+
+def file_hash(path, kind="sha256"):
+    with open(path, "rb", opener=opener) as f:
+        return stream_hash(f, kind)
 
 
 def score_file(path, origins, packaged, recent, root_owned, conda=False):
@@ -2256,12 +2652,20 @@ OWN_FILES = {
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # 2.3.1 tests/own_hashes.py
     "8698c922809fe7aeac72e7f731deabe7c16c019b90139d09834ce769d85417b8",  # 2.3.1 tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.3.1 tests/test_windows_disk.py
+    "805c4fc7a59657faf5830657d50a316700332d979a5d5ecbed612ec2fab5f284",  # 2.3.2 linux-triage.py
+    "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # 2.3.2 scan-disk.sh
+    "5a647776fa04a92bb3ef233e51c35f506dcb1dcc416750738405e10458c45065",  # 2.3.2 thor-triage.sh
+    "316045dddcae5e32787b431f9de00d5a21ab94be97589dd80b37de1d4390f241",  # 2.3.2 windows-disk.py
+    "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # 2.3.2 tests/fake_windows.py
+    "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # 2.3.2 tests/own_hashes.py
+    "92cc77c3ca479c280a84cb3c2d887417d54b37bb138a5c5d6267a912732115d0",  # 2.3.2 tests/test_linux_triage.py
+    "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.3.2 tests/test_windows_disk.py
     "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # scan-disk.sh
-    "5a647776fa04a92bb3ef233e51c35f506dcb1dcc416750738405e10458c45065",  # thor-triage.sh
-    "8ea1caf666163425b31d426bef3e1fe41eddfb5355c64e650348b040e95aaa6e",  # windows-disk.py
+    "32fbdaecdeb23d8c515c4c966dc3fa00d000490c9b89edf5af052d85a277ecf4",  # thor-triage.sh
+    "55970747b686a0c12e6679decb3cb84bd17d2203692958ee393aee888aa0dd1d",  # windows-disk.py
     "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # tests/fake_windows.py
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # tests/own_hashes.py
-    "92cc77c3ca479c280a84cb3c2d887417d54b37bb138a5c5d6267a912732115d0",  # tests/test_linux_triage.py
+    "681d32be6a5e5e57412670def4f65bc224b05bb9e362f785ccd623906ebcf539",  # tests/test_linux_triage.py
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # tests/test_windows_disk.py
 }
 
@@ -2348,7 +2752,7 @@ def rank_files():
             skipped += 1
             # It runs or starts by itself, so do not trust the package name alone.
             try:
-                if real(path) not in reported and real(path) not in S.diverted and same_as_package(path) is False:
+                if real(path) not in reported and same_as_package(path) is False:
                     finding(85, "Package", "Running or auto-starting program was changed: " + os.path.basename(path), path,
                             "It no longer matches the package that installed it")
             except OSError as e:
@@ -2677,15 +3081,21 @@ def virustotal():
         raise NotNeeded("turned off")
     if not key:
         raise Skip("needs a key, see the top of the script")
-    groups = {}
+    groups, originals = {}, 0
     for r in S.evidence.get("File ranking", []):
         if r["sha256"] and (r["score"] >= 30 or set(r["origins"]) - {"found"}):
-            groups.setdefault(r["sha256"], []).append(r)
+            if not S.windows and proven(r["path"]):
+                originals += 1
+            else:
+                groups.setdefault(r["sha256"], []).append(r)
+    if originals:
+        S.note = "%d more files are the originals from their packages, so they were not looked up" % originals
     path = os.path.join(ARGS.output, "vt-cache.json")
     today, cache = time.strftime("%Y-%m-%d", time.gmtime()), {"day": "", "used": 0, "entries": {}}
     oldest = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 7 * 86400))
     try:
-        cache.update(json.loads(read(path, 64 << 20)))
+        if believable(path):
+            cache.update(json.loads(read(path, 64 << 20)))
     except FileNotFoundError:
         pass
     except ValueError:
@@ -2737,28 +3147,114 @@ def virustotal():
         partial(message)
 
 
-SET_ASIDE = {"package": ("unchanged package files", "These files are exactly what their packages installed, such as Metasploit or Exploit-DB"),
-             "own": ("this script and its results", "The scripts contain the patterns that they look for, and THOR's log quotes what it found")}
+# What is known about files that THOR complains about. Only the first two are proof, with something that nobody on this PC could change.
+PROOF = {
+    "package": (30, "set aside: unchanged package files", "They are the same as in the original packages from the distribution's server. Some packages, such as "
+                                                          "Metasploit or Exploit-DB, contain attack tools"),
+    "own": (30, "set aside: this script and its results", "The scripts contain the patterns that they look for, and THOR's log quotes what it found"),
+    "local": (55, "in package files without proof", "The checksums on this PC say that they are unchanged, but those were not compared with the originals. "
+                                                    "What was checked says why, under Original packages"),
+    "earlier": (50, "in earlier results without proof", "THOR's log quotes what it found, so hits in it are normal. But programs of the user who owns these folders "
+                                                        "could have changed them. Delete the ones that you no longer need")}
 
 
-def set_aside(path):
-    """Why a hit on this file says nothing about the PC, as a key of SET_ASIDE, or an empty text."""
+def proven(path):
+    """True if a file is the same as in its original package, which came from outside this PC."""
+    should = S.originals.get(real(path))
+    return bool(should) and content_of(path) in should
+
+
+def protected(path):
+    """True if nobody but root could have written this file."""
+    info = os.lstat(path)
+    return stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o022
+
+
+def believable(path):
+    """False if programs without root rights could have written this file. Some USB sticks cannot store owners, so there it has to do."""
+    if protected(path):
+        return True
+    with tempfile.TemporaryFile(dir=ARGS.output) as f:
+        return os.fstat(f.fileno()).st_uid != os.geteuid()
+
+
+def in_manifest(run, path):
+    """True if a result is still as it was when the run ended."""
+    try:
+        return "%s  %s" % (file_hash(path), os.path.relpath(path, run)) in read(os.path.join(run, "manifest.sha256"), 256 << 20).split("\n")
+    except OSError:
+        return False
+
+
+def run_of(path):
+    """The folder of the run that this result belongs to, or an empty text."""
+    path, output = os.path.realpath(path), os.path.realpath(ARGS.output)
+    return os.path.join(output, os.path.relpath(path, output).split(os.sep)[0]) if path.startswith(output + os.sep) else ""
+
+
+def proof(path):
+    """What is known about this file, as a key of PROOF, or an empty text."""
     while len(path) > 1 and not os.path.lexists(path):  # The file is inside an archive.
         path = os.path.dirname(path)
-    if os.path.realpath(path).startswith(os.path.realpath(ARGS.output) + os.sep):
-        return "own"  # The file search leaves out this folder too.
+    path = os.path.realpath(path)
     try:
         if not os.path.isfile(path):
             return ""
-        if same_as_package(path):
+        run = run_of(path)
+        if run and run == os.path.realpath(S.run_dir or "/"):
+            return "own"  # Only root could write there so far.
+        if run:
+            return "own" if in_manifest(run, path) and protected(os.path.join(run, "manifest.sha256")) else "earlier"
+        if proven(path):
             return "package"
+        if same_as_package(path):
+            return "local"
         return "own" if os.path.getsize(path) < 1 << 20 and plain_hash(path) in OWN_FILES else ""
     except OSError:
         return ""
 
 
+def about_process(pid, exe):
+    """What can be proven about a running program that THOR complains about, and whether the hits can only be in its data."""
+    loaded, loose = set(), False
+    try:
+        if os.readlink("/proc/%d/exe" % pid).replace(" (deleted)", "") != exe:
+            raise ProcessLookupError
+        for line in text(read_bytes("/proc/%d/maps" % pid, 32 << 20)).split("\n"):
+            f = line.split(None, 5)
+            if len(f) > 1 and "x" in f[1]:
+                if len(f) == 6 and f[5].startswith("/"):
+                    loaded.add(f[5])
+                elif len(f) < 6 or f[5] not in ("[vdso]", "[vsyscall]", "[uprobes]"):
+                    loose = True
+        changed = changed_code(pid)
+        other = sorted(p for p in loaded if not os.path.isfile(p) or not proven(p))
+    except (OSError, ValueError):
+        return "It has ended since", False
+    facts = ["Not proven to be original: " + some(other, 4) if other else "The program and all it loaded are the originals from their packages",
+             "Its code was changed in memory: " + some(sorted(changed), 4) if changed else "Its code in memory is the same as in the files"]
+    if loose:
+        facts.append("It also runs code that comes from no file, as browsers do")
+    if not other and not changed and not loose:
+        return ". ".join(facts) + ". So this is only text that it has open or in memory, not code", True
+    return ". ".join(facts) + ". Close it and run this again. If the hit comes back, it is in the program", False
+
+
+def found_text(reasons):
+    """The first texts that THOR found. The dot in the middle is ours, so that no scanner takes this report for the thing itself."""
+    found = []
+    for match in (m for r in reasons for m in r.get("matched") or [] if isinstance(m, dict)):
+        data = str(match.get("data") or "")
+        shown = re.sub(r"[^ -~]+", " ", data).strip()[:50]
+        if len(shown) > 3 and len(shown) * 2 > min(len(data), 50):
+            shown = '"%s\u00b7%s"' % (shown[:len(shown) // 2], shown[len(shown) // 2:])
+            if shown not in found:
+                found.append(shown)
+    return ". Found: " + ", ".join(found[:3]) if found else ""
+
+
 def thor_results(path):
-    aside = dict.fromkeys(SET_ASIDE, 0)
+    groups = {why: [] for why in PROOF}
     with open(path, "rb") as f:
         for line in f:
             try:
@@ -2769,19 +3265,42 @@ def thor_results(path):
             level = row.get("meta", {}).get("level")
             if row.get("type") != "THOR assessment" or level not in ("Alert", "Warning"):
                 continue
-            subject = row.get("subject") or {}
+            subject, why, more, about = row.get("subject") or {}, "", {}, ""
             target = str(subject.get("path") or subject.get("command") or subject.get("line") or subject.get("name") or subject.get("type") or "?")
-            reasons = "; ".join(str(r.get("summary", "")) for r in row.get("reasons") or [])
-            why = set_aside(target) if subject.get("type") == "file" else ""
+            hits = [r for r in row.get("reasons") or [] if isinstance(r, dict)]
+            reasons = "; ".join(str(r.get("summary", "")) for r in hits)
+            score = max(80, row.get("score", 80)) if level == "Alert" else min(79, max(50, row.get("score", 50)))
+            if subject.get("type") == "file":
+                why = proof(target)
+                if not why:
+                    with contextlib.suppress(OSError):  # An accepted finding must come back when the file changes.
+                        if os.path.isfile(target) and os.path.getsize(target) < 1 << 30:
+                            more["sha256"] = file_hash(target)
+            elif subject.get("type") == "process" and str(subject.get("pid", "")).isdigit():
+                pid, exe = int(subject["pid"]), str(part(subject.get("image"), dict).get("path", ""))
+                # The command line of the same program can be another one next time.
+                more["key"] = "\0".join([exe] + sorted({str(part(r.get("signature"), dict).get("rule_name", "")) for r in hits}))
+                about, only_text = about_process(pid, exe)
+                if pid == os.getpid():
+                    why = "own" if S.toolkit_proven and not changed_code(pid) else ""
+                    about = "This is the script itself, which contains the patterns that it looks for. That it is unchanged was not proven" + (": " + about if S.toolkit_proven else "")
+                elif only_text:
+                    score = min(score, 60)
             if why:
-                aside[why] += 1
+                groups[why].append(target)
             else:
-                score = max(80, row.get("score", 80)) if level == "Alert" else min(79, max(50, row.get("score", 50)))
-                finding(score, "THOR", row.get("message", "THOR " + level), target, reasons)
-            yield {"level": level, "score": row.get("score"), "target": target, "reasons": reasons, "set_aside": why}
-    for why, (what, reason) in SET_ASIDE.items():
-        if aside[why]:
-            finding(30, "THOR", "%d hits set aside: %s" % (aside[why], what), "evidence/thor.json", reason)
+                finding(score, "THOR", row.get("message", "THOR " + level), target, reasons + found_text(hits) + (". " + about if about else ""), **more)
+            yield {"level": level, "score": row.get("score"), "target": target, "reasons": reasons, "proof": why, "about": about}
+    for why, targets in groups.items():
+        score, what, reason = PROOF[why]
+        if targets:
+            if why == "local":
+                where = some(sorted({S.unproven.get(os.path.realpath(t)) or os.path.dirname(t) for t in targets}), 20)
+            elif why == "earlier":
+                where = some(sorted({run_of(t) for t in targets}), 20)
+            else:
+                where = "evidence/thor.json"
+            finding(score, "THOR", "%d hit%s %s" % (len(targets), "s" * (len(targets) > 1), what), where, reason)
 
 
 def last_line(path):
@@ -2791,12 +3310,43 @@ def last_line(path):
     return lines[-1] if lines else "starting"
 
 
+# The maker's public key for the .sig files that come with THOR, from https://www.nextron-systems.com/resources/keys/
+THOR_KEY = int(
+    "B27CB5C67AC0995E8CD7F8C8E280258207E6FC2746BA17FABE27E660B8EE9B9476B05C181C0D7992E0571C25934D86E5F094554262FBD37A2F848F4ED2E474A6"
+    "8FBDB0066C97D366A97A421FB10B40D8C5F060E17984E3ED8316036C4203A8811BF428E482513FAFC733753FFDF9F178D91EEC022875C5FFDA8C2758BEEEAAA4"
+    "7A57E6F38D0319D9E4A7E41662A9B65573DB0AA3E89D2363D66B054BE3FB566A531754C2ED3BB62BCFE57215069089F01D947C818118FDC5D78A80FDB6EF97A0"
+    "84771C2A35A8539B207DA7820430A3619F57D823E3527764D91E09609E48C0FDC00C584DE967C30BC8148FF5E88570D5F54E9135F217796D34D7032408639EF3", 16)
+
+
+def signed_by_its_maker(exe):
+    """True if Nextron Systems signed this THOR, False if they signed another file under its name, None if there is no signature to tell."""
+    signatures = {path: read_bytes(path, 1024) for path in glob.glob(os.path.join(glob.escape(os.path.dirname(exe)), "*.sig"))}
+    signed = {}
+    for path, signature in signatures.items():
+        block = b"%0512x" % pow(int.from_bytes(signature, "big"), 65537, THOR_KEY)
+        # What openssl dgst -sha256 -sign writes: padding, the kind of checksum, and the checksum.
+        found = re.match(b"0001(?:ff){202}003031300d060960864801650304020105000420([0-9a-f]{64})$", block)
+        if found:
+            signed[path] = found.group(1).decode()
+    if file_hash(exe) in signed.values():
+        return True
+    return False if exe + ".sig" in signed else None
+
+
 def run_thor():
     if not ARGS.thor:
         raise NotNeeded("add --thor to run it")
     exe = os.path.join(ARGS.thor_dir, "thor-lite-linux-64")
     if not os.path.isfile(exe):
         raise RuntimeError("not found: " + exe)
+    signed = signed_by_its_maker(exe)
+    if signed is False:
+        finding(95, "THOR", "THOR Lite is not the original", exe, "Nextron Systems signed another file, so this one was not started. Get THOR Lite again from them", sha256=file_hash(exe))
+        raise RuntimeError("not started, because it is not the file that Nextron Systems signed")
+    if signed:
+        S.note = "signed by Nextron Systems"
+    else:
+        partial("nothing proves that THOR Lite is the original, because its .sig file is missing")
     out = os.path.join(S.evidence_dir, "thor")
     os.mkdir(out, 0o700)
     console = os.path.join(out, "console.txt")
@@ -2894,6 +3444,10 @@ def baseline():
         return
     old = json.loads(read(path, 256 << 20))
     S.baseline_note = "Compared with the baseline from %s." % old["created"]
+    if not believable(path):
+        partial("programs without root rights could have changed the saved baseline")
+        with contextlib.suppress(OSError):  # From now on they cannot.
+            os.chown(path, 0, 0, follow_symlinks=False)
     if old.get("version", 1) < 2:
         S.baseline_note += " An older version made it, so areas it did not cover are not compared. Run --accept to renew it."
         for name in ("Files with special rights", "Auto-starting files outside packages"):
@@ -2918,7 +3472,7 @@ def baseline():
 
 def finding_id(f):
     """The same finding keeps its ID from run to run, unless the file behind it changes."""
-    parts = (f["category"], re.sub(r" ?\(PID \d+\)|\b\d+ (?=folder|failed|hits|eBPF)", "", f["title"]), f["target"], f.get("sha256", ""))
+    parts = (f["category"], re.sub(r" ?\(PID \d+\)|\b\d+ (?=folder|failed|hits?|eBPF|packages)", "", f["title"]), f.get("key", f["target"]), f.get("sha256", ""))
     return hashlib.sha256("\0".join(parts).encode("utf-8", "backslashreplace")).hexdigest()[:24]
 
 
@@ -2926,6 +3480,10 @@ def set_reviewed_aside():
     """Findings you accepted earlier are still listed, but no longer counted. One that got worse comes back."""
     try:
         known = json.loads(read(store("reviewed"), 64 << 20))["findings"]
+        if not believable(store("reviewed")):
+            S.baseline_note += " Your earlier list of accepted findings was not used, because programs without root rights could have changed it. Accept this report instead."
+            log("the list of accepted findings is not used, because programs without root rights could have changed it", "WARN")
+            return
     except FileNotFoundError:
         return
     except (OSError, ValueError, KeyError) as e:
@@ -2948,21 +3506,27 @@ def accept_last_run():
     if not runs:
         print("There is no finished run for %s in %s%s" % (S.host, ARGS.output, "" if ARGS.disk else ". For a mounted disk, add --disk as well"), file=sys.stderr)
         return 3
+    last = os.path.dirname(runs[-1])
+    snapshot_file = os.path.join(last, "snapshot.json")
+    if not all(in_manifest(last, path) for path in (runs[-1], snapshot_file) if os.path.exists(path)):
+        print("Not accepted: the last report was changed after that run. Run a new check first.", file=sys.stderr)
+        return 3
+    if not believable(os.path.join(last, "manifest.sha256")):
+        print("Not accepted: programs without root rights could have changed the last report, %s. Run a new check first." % last, file=sys.stderr)
+        return 3
     result = json.loads(read(runs[-1], 256 << 20))
     try:
-        known = json.loads(read(store("reviewed"), 64 << 20))["findings"]
+        known = json.loads(read(store("reviewed"), 64 << 20))["findings"] if believable(store("reviewed")) else {}
     except (OSError, ValueError, KeyError):
         known = {}
     fresh = [f for f in result["findings"] if f["category"] != "Changed since baseline" and f.get("id")]
     for f in fresh:
         known[f["id"]] = {"title": f["title"], "score": f["score"], "when": when(time.time())}
     save_json(store("reviewed"), {"findings": known})
-    snapshot_file = os.path.join(os.path.dirname(runs[-1]), "snapshot.json")
     if os.path.exists(snapshot_file):
         save_json(store("baseline"), json.loads(read(snapshot_file, 256 << 20)))
     print("Accepted %d findings of %s and the baseline from %s." % (len(fresh), S.host, result["finished"]))
     print("Later runs only count what is new or has got worse. To undo this, delete %s" % store("reviewed"))
-    give_to_user(False)
     return 0
 
 
@@ -2974,7 +3538,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max
 h1{font-size:24px;margin:0}h2{font-size:18px;margin:32px 0 8px}p{margin:4px 0}.mut{color:var(--mut)}
 .verdict{border:1px solid var(--line);border-radius:8px;padding:16px;margin:16px 0}.verdict strong{font-size:18px}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:6px 10px;border-bottom:1px solid var(--line)}
-th{color:var(--mut);font-weight:600}td.p{font-family:monospace;font-size:13px;word-break:break-all;white-space:pre-wrap;min-width:260px}
+th{color:var(--mut);font-weight:600}td.p{font-family:monospace;font-size:13px;word-break:break-all;white-space:pre-wrap;min-width:260px}td.p+td{min-width:240px}
 .High,.FAILED{color:var(--high);font-weight:600}.Medium,.PARTIAL,.SKIPPED{color:var(--med);font-weight:600}.Low{color:var(--low);font-weight:600}.OK{color:var(--ok);font-weight:600}
 summary{cursor:pointer;margin:8px 0}
 """
@@ -3112,7 +3676,8 @@ def csv_safe(value):
 
 
 def give_to_user(made_output):
-    """sudo leaves files owned by root. Hand this run to the person who started it.
+    """sudo leaves files owned by root. Hand this run to the person who started it, except what later runs rely on: the manifest,
+    the baseline, the accepted findings and the answers from VirusTotal. Programs of that person must not change those.
 
     Only our own files are touched, and links are never followed: the output
     folder belongs to that user, who could otherwise point it at /etc."""
@@ -3128,14 +3693,12 @@ def give_to_user(made_output):
     try:
         output = os.open(ARGS.output, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            for name in os.listdir(output):
-                if re.match(r"(vt-cache|(baseline|reviewed)-[\w.\-]+)\.json$", name):
-                    give(name, output)
             if S.run_dir:
                 run_name = os.path.basename(S.run_dir)
                 for _, folders, files, fd in os.fwalk(run_name, topdown=False, follow_symlinks=False, dir_fd=output):
                     for name in files + folders:
-                        give(name, fd)
+                        if name != "manifest.sha256":
+                            give(name, fd)
                 give(run_name, output)
             if made_output:
                 os.fchown(output, uid, gid)
@@ -3150,10 +3713,12 @@ def parse_args(argv=None):
     p.add_argument("--accept", action="store_true", help="mark the last report as reviewed, so later runs only count what is new")
     p.add_argument("--disk", metavar="FOLDER", help="check a mounted Linux or Windows disk instead of this PC")
     p.add_argument("--iocs", metavar="FILE", help="your own hashes, IP addresses and domains, one per line (a folder of lists works too)")
+    p.add_argument("--originals", action="store_true", help="also compare packages with the originals from the server of Kali, Debian or Ubuntu")
     p.add_argument("--output", default=os.path.join(HERE, "triage-linux"), help="where results and baselines are kept")
     p.add_argument("--thor", action="store_true", help="also run THOR Lite (can take hours)")
     p.add_argument("--thor-dir", default=os.path.join(HERE, "thor-linux"), help="folder with thor-lite-linux-64")
     p.add_argument("--thor-args", default="", help='extra THOR options, e.g. --thor-args="--deep"')
+    p.add_argument("--toolkit", default="", help=argparse.SUPPRESS)  # what thor-triage.sh found out about these files
     p.add_argument("--update-baseline", action="store_true", help="replace the saved baseline with this run")
     p.add_argument("--no-root", action="store_true", help="run without root; many checks will be incomplete")
     p.add_argument("--event-days", type=int, default=14)
@@ -3225,7 +3790,22 @@ def prepare_disk():
 
 
 LIMITS = ("A rootkit can hide things from any program that runs on the same system. If you suspect one, start another system and check this disk "
-          "from there with --disk. The package check trusts the checksums stored on the disk itself.")
+          "from there with --disk. The package check trusts the checksums stored on the disk itself. Only the packages counted under Original packages "
+          "were compared with something from outside.")
+
+
+def get_toolkit():
+    """No program can prove itself, so thor-triage.sh compares these files with the published ones and hands over what it found."""
+    for path in sorted(p for kind in ("py", "sh", "ps1") for p in glob.glob(os.path.join(glob.escape(HERE), "*." + kind))) + [
+            os.path.join(ARGS.thor_dir, "thor-lite-linux-64")] * ARGS.thor:
+        with contextlib.suppress(OSError):
+            yield {"file": path, "sha256": file_hash(path)}
+    if not ARGS.toolkit:
+        raise NotNeeded("only thor-triage.sh compares it with the published version")
+    S.toolkit_proven = ARGS.toolkit.startswith("OK ")
+    if not S.toolkit_proven:
+        raise Skip(ARGS.toolkit)
+    S.note = ARGS.toolkit[3:]
 
 
 def check_linux():
@@ -3251,6 +3831,7 @@ def check_linux():
     check("Containers", get_containers)
     check("Web server files", get_web_files)
     check("Package check", get_packages, minutes=40)
+    check("Original packages", get_originals, minutes=40, scope="live")
     check("File search", find_files, minutes=ARGS.walk_minutes + 2)
     check("File ranking", rank_files, minutes=30)
 
@@ -3313,6 +3894,7 @@ def main():
         log("SHA256 of %s: %s" % (os.path.basename(name), file_hash(name)))
     S.mounts = get_mounts()
 
+    check("This toolkit", get_toolkit, scope="results")
     (S.windows.run_checks if S.windows else check_linux)()
     check("Your indicators", match_iocs, scope="results")
     check("VirusTotal", virustotal, minutes=None, scope="results")
@@ -3339,8 +3921,11 @@ def main():
               [[f[k] for k in ("severity", "score", "category", "title", "target", "reason", "attack")] for f in findings])
     write_csv("timeline.csv", ["time", "what", "detail"], timeline)
 
-    for f in [f for f in findings if f["severity"] != "Low"][:15]:
+    shown = [f for f in findings if f["severity"] != "Low"]
+    for f in shown[:15]:
         log("%s (%d) %s: %s" % (f["severity"], f["score"], f["title"], f["target"].split("\n")[0][:160]), "ERROR" if f["severity"] == "High" else "WARN")
+    if len(shown) > 15:
+        log("... and %d more in the report" % (len(shown) - 15), "WARN")
     log(v["text"], "ERROR" if v["high"] else "WARN" if v["medium"] else "OK")
     log(v["coverage"], "WARN" if v["gaps"] else "OK")
     log("Report: " + page)
@@ -3355,6 +3940,7 @@ def main():
             lines.append("%s  %s" % (file_hash(path), os.path.relpath(path, S.run_dir)))
     manifest = os.path.join(S.run_dir, "manifest.sha256")
     write_file(manifest, "\n".join(lines) + "\n")
+    os.chmod(manifest, 0o644)
     log("Manifest SHA256 (note it down somewhere else): " + file_hash(manifest))
     give_to_user(made_output)
     return v["exit_code"]

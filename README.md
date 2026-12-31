@@ -16,11 +16,10 @@ Scripts that look for signs of a break-in on Windows and Linux PCs. They need no
 
 ## Start
 
-Linux. Install it once, in a folder that only administrators can change:
+Linux. This line gets it from GitHub and puts it in `/opt/thor-triage`, where only administrators can change it:
 
 ```
-sudo git clone https://github.com/JMGResearch/thor-triage /opt/thor-triage
-sudo ln -s /opt/thor-triage/thor-triage.sh /usr/local/bin/thor-triage
+sudo sh -c 'cd $(mktemp -d) && git clone -q https://github.com/JMGResearch/thor-triage . && sh thor-triage.sh install'
 ```
 
 From then on, one command checks the PC and opens the report. It asks for your password by itself:
@@ -29,7 +28,12 @@ From then on, one command checks the PC and opens the report. It asks for your p
 thor-triage
 ```
 
-If THOR Lite is installed too, it runs as well, which can take hours. `thor-triage quick` leaves it out. `thor-triage update` gets the newest version. Your reports, accepted findings and THOR Lite stay.
+| | |
+|---|---|
+| `thor-triage` | All checks. If THOR Lite is installed too, it runs as well, which can take hours |
+| `thor-triage quick` | Leaves out THOR Lite and the comparison with original packages |
+| `thor-triage --accept` | Everything in the last report is yours. Later runs only count what is new |
+| `thor-triage update` | Gets the newest version. Your reports, accepted findings and THOR Lite stay |
 
 Without installing anything, for example from a USB stick, `linux-triage.py` is enough:
 
@@ -43,7 +47,7 @@ Windows, in a PowerShell window opened as administrator:
 powershell -ExecutionPolicy Bypass -File .\Invoke-ThorTriage.ps1
 ```
 
-A run takes from less than a minute to about 30 minutes, mostly depending on the number of files. Then open `report.html` in the new `run-...` folder.
+Without THOR Lite, a run takes from less than a minute to about 30 minutes, mostly depending on the number of files. Then open `report.html` in the new `run-...` folder.
 
 ## Read the report
 
@@ -61,6 +65,21 @@ powershell -ExecutionPolicy Bypass -File .\Invoke-ThorTriage.ps1 -AcceptLastRun
 For a mounted disk, add the same `--disk` option again.
 
 Exit codes: 0 everything was checked and nothing is High, 1 something is High, 2 nothing is High but some checks were incomplete, 3 the script could not run.
+
+## Nothing is taken on trust
+
+Someone who got administrator rights can change programs on a PC, and also the lists that say how these programs should look. So on a running Linux PC, the proof comes from outside:
+
+- **These scripts.** Before every run, `thor-triage` compares them with the ones on GitHub. If one of them was changed, nothing starts.
+- **Programs from packages** on Kali, Debian and Ubuntu. `thor-triage` gets the original checksum lists from the servers of the distribution and compares every file of every package with them. The packages that matter most, such as those for signing in, are downloaded completely. The fingerprints of the signing keys are in the script, because the keys on the PC could have been changed. Without `thor-triage`, add `--originals` to `linux-triage.py`.
+- **Running programs.** Their code in memory is compared with the files that they were started from.
+- **THOR Lite** does not start if it is not the file that its maker signed. Keep the `.sig` files that come with it.
+- **Hits of THOR Lite** are only set aside in files that are proven to be the originals. All others stay in the report, with what is known about them.
+- **The baseline, the accepted findings and earlier results** count only if nobody but root could have changed them. Otherwise the report says so.
+
+What could not be compared is listed in the report as well, for example packages from other sources. The servers see which packages you have, as with every update.
+
+One thing no program can prove is that the system it runs on tells it the truth. For that, start another system:
 
 ## If you suspect a rootkit
 
@@ -97,7 +116,7 @@ powershell -ExecutionPolicy Bypass -File .\Invoke-ThorTriage.ps1 -Iocs .\list.tx
 
 ## What is checked
 
-**Linux**: processes, network connections and open doors, hidden processes, kernel modules and settings, listings and socket tables compared in two ways to find a rootkit, systemd units, cron, startup files and about 40 other places that start programs, PAM, accounts, sudo rules, SSH keys and settings, hosts file, shell history, sign-ins, installs, browser extensions, containers, web shells, every system program and library against its package (apt, dnf, pacman, apk), programs that belong to no package, setuid programs and file capabilities.
+**Linux**: processes, network connections and open doors, hidden processes, kernel modules and settings, listings and socket tables compared in two ways to find a rootkit, systemd units, cron, startup files and about 40 other places that start programs, PAM, accounts, sudo rules, SSH keys and settings, hosts file, shell history, sign-ins, installs, browser extensions, containers, web shells, every system program and library against its package (apt, dnf, pacman, apk), on Kali, Debian and Ubuntu every file of every package against the original from the distribution, code that was changed in memory, programs that belong to no package, setuid programs and file capabilities.
 
 **Windows**: processes, network connections, forwarded ports, DNS, services, drivers with known holes, scheduled tasks and hidden tasks, registry autostart places, COM hijacks, WMI subscriptions, shortcuts, PowerShell profiles, accounts, sign-ins, cleared logs, PowerShell script logs, Defender alerts and exclusions, security settings, boot settings and EFI files, root certificates, hosts file, browser extensions, programs that ran, commands typed in PowerShell and in the Run box, downloaded files, signatures and renamed programs.
 
@@ -121,12 +140,12 @@ Command lines from all of these are tested for common attack patterns, also insi
 
 - Keep the scripts in a folder that only administrators can write to.
 - Results can contain secrets. The report hides common passwords and keys, but the evidence files do not. Do not publish them.
-- The output folder also holds the baseline and the list of accepted findings. Someone who can change that folder can hide things from later runs, so keep a copy elsewhere.
-- Package checks trust the package database on the disk, which an attacker with root access could change.
+- The output folder also holds the baseline and the list of accepted findings. Someone with administrator rights can change them to hide things from later runs, so keep a copy elsewhere.
+- Without `--originals`, on other distributions and with `--disk`, package checks trust the package database on the disk, which an attacker with administrator rights could change.
 - On a running Windows, settings of people who are not signed in are only partly checked. On a mounted disk they are.
 - On a Windows disk these are not checked: the EFI partition, other drives, containers, and whether a certificate was withdrawn later.
 - A program whose certificate has run out is only trusted if a time stamp proves that it was signed before.
-- Encrypted, remote and very large files are not read, and the memory of programs is not searched.
+- Encrypted, remote and very large files are not read. The data in the memory of programs is not searched.
 - If a check says it stopped at a limit, run again with a higher one. On Windows that is `-MaxFiles`, `-MaxWalkMinutes` or `-MaxHashMinutes`, on Linux `--max-files` or `--walk-minutes`.
 
 ## Tests
