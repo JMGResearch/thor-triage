@@ -619,7 +619,12 @@ try {
     Test-Found 95 'On your indicator list (file names)' "$dir\Triage Listed Name.txt"
     Test-Found 95 'On your indicator list*' '*' '*virustotal.invalid*'
     Test-Found 95 'On your indicator list*' '*' '*triage-test-debugger.exe*'
-    Test-That 'an entry that was switched off is listed but not reported' { -not @($script:Report.Findings | Where-Object { $_.Target -like '*switched-off*' }).Count -and [System.IO.File]::ReadAllText("$($script:Folder)\evidence\autoruns.json") -match 'switched-off' }
+    Test-That 'an entry that was switched off is listed but not reported' {
+        # Only autostart findings: Windows writes this test into its PowerShell log, and a finding from there may quote it.
+        $found = @($script:Report.Findings | Where-Object { $_.Category -eq 'Autorun' -and $_.Target -like '*switched-off*' } | ForEach-Object { "$($_.Title) | $($_.Target)" })
+        if ($found.Count) { throw ($found -join ' /// ') }
+        [System.IO.File]::ReadAllText("$($script:Folder)\evidence\autoruns.json") -match 'switched-off'
+    }
     Test-That 'the new service is in the timeline' { [System.IO.File]::ReadAllText("$($script:Folder)\timeline.csv") -match 'new service","TriageTest' }
 
     Write-Host 'Second run, after accepting the first ...'

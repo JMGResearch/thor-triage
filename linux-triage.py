@@ -2662,7 +2662,7 @@ OWN_FILES = {
     "56c18b56fa57b28f1ead3000e1ec147db4439608cc0ebc736b5bb1483a6be96f",  # 2.3.2 tests/test_windows_disk.py
     "3c3d57b068f889b347db952b53f5e4a6f8bbe1327b45146795396817e776b771",  # scan-disk.sh
     "32fbdaecdeb23d8c515c4c966dc3fa00d000490c9b89edf5af052d85a277ecf4",  # thor-triage.sh
-    "55970747b686a0c12e6679decb3cb84bd17d2203692958ee393aee888aa0dd1d",  # windows-disk.py
+    "54a4b517319a4364a9c45e8412118d5a8cc18bdc5d9ff088bdd4327a63076619",  # windows-disk.py
     "650b231a99cb209268823253f87fad8ea67be67359bcd86d6382bd74f4b48325",  # tests/fake_windows.py
     "43277facb0fa26b5eb69cc4afe16b4868977c9b5be52a672e29cceed0a80cae3",  # tests/own_hashes.py
     "681d32be6a5e5e57412670def4f65bc224b05bb9e362f785ccd623906ebcf539",  # tests/test_linux_triage.py

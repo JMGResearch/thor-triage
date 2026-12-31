@@ -124,7 +124,7 @@ $script:OwnTexts = @(
     '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # 2.3.1 tests/Test-WindowsTriage.ps1
     'ac36e570b9e5c849d944da746093bd483030b9ad9ba83b2118f643cd5ddaf48a'  # 2.3.2 Invoke-ThorTriage.ps1
     '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # 2.3.2 tests/Test-WindowsTriage.ps1
-    '95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048'  # tests/Test-WindowsTriage.ps1
+    'e46402f2d91f18ca5bd5878c85bd5e2834cce0c170754e4d92a22888ae0b710c'  # tests/Test-WindowsTriage.ps1
 )
 # Libraries that many normal programs bring along under a name that Windows uses too.
 $script:SharedLibraries = @('vulkan-1.dll', 'opengl32.dll', 'd3dcompiler_47.dll', 'concrt140.dll', 'msvcp140.dll', 'vcruntime140.dll',
