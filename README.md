@@ -70,7 +70,7 @@ Exit codes: 0 everything was checked and nothing is High, 1 something is High, 2
 
 Someone who got administrator rights can change programs on a PC, and also the lists that say how these programs should look. So on a running Linux PC, the proof comes from outside:
 
-- **These scripts.** Before every run, `thor-triage` compares them with the ones on GitHub. If one of them was changed, nothing starts.
+- **These scripts.** Before every run, `thor-triage` compares them with the ones on GitHub. If one of them was changed, nothing starts. An earlier version from there does start, but the report marks it as PARTIAL, because it may find less.
 - **Programs from packages** on Kali, Debian and Ubuntu. `thor-triage` gets the original checksum lists from the servers of the distribution and compares every file of every package with them. The packages that matter most, such as those for signing in, are downloaded completely. The fingerprints of the signing keys are in the script, because the keys on the PC could have been changed. Without `thor-triage`, add `--originals` to `linux-triage.py`.
 - **Running programs.** Their code in memory is compared with the files that they were started from.
 - **THOR Lite** does not start if it is not the file that its maker signed. Keep the `.sig` files that come with it.

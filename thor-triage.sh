@@ -9,7 +9,7 @@
 # Any other options go to linux-triage.py as they are. How to install it is in README.md.
 #
 # Nothing here is taken on trust: before every run, these programs are compared with the ones on GitHub.
-# If one of them was changed, nothing starts.
+# If one of them was changed, nothing starts. Earlier versions do start, but the report says so.
 address=https://github.com/JMGResearch/thor-triage
 home=/opt/thor-triage
 starter=/usr/local/bin/thor-triage
@@ -28,7 +28,8 @@ published() { git -C "$new/published" "$@"; }
 
 version_in() { sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$1/linux-triage.py"; }
 
-# Which published version are the programs in folder $1? If none, $changed tells what differs from the closest one.
+# Which published version are the programs in folder $1? Then $commit is the newest one with exactly these programs.
+# If none, $changed tells what differs from the closest one.
 compare() {
     changed='' fewest=1000
     for commit in $(published rev-list HEAD); do
@@ -117,10 +118,17 @@ check() {
         result="not compared with GitHub, because it did not answer"
     elif compare "$here"; then
         version=$(version_in "$here") newest=$(version_in "$new/published")
-        if [ "$version" != "$newest" ]; then
-            echo "Version $newest is out. To get it: thor-triage update"
-        fi
         result="OK the same programs as version $version on GitHub"
+        if [ "$commit" != "$(published rev-parse HEAD)" ]; then
+            # Not stopped, but somebody could have put back an earlier version because it finds less.
+            result="OLD an earlier version from GitHub ($version), not the newest one ($newest)"
+            if [ "$version" != "$newest" ]; then
+                echo "Version $newest is out. To get it: thor-triage update"
+            else
+                result="OLD version $version from GitHub, but not its newest programs"
+                echo "Version $version was changed on GitHub. To get it: thor-triage update"
+            fi
+        fi
     else
         echo "STOPPED. These programs in $here are not the published ones:$changed" >&2
         echo "To put them aside and get the published ones: thor-triage update" >&2

@@ -34,6 +34,8 @@ def number(name):
 def update(write=True, release=""):
     """Returns what was wrong."""
     wrong = []
+    # The published files are what counts for a release, so this comes before anything is written.
+    released = {name: number(name) for script, names in KNOWN for name in (script,) + names}
     for script, names in KNOWN:
         body = read(script)
         lines = list(LINE.finditer(body))
@@ -43,7 +45,7 @@ def update(write=True, release=""):
         if write:
             earlier = [e for e in entries if e[0] not in names]
             if release:
-                earlier += [("%s %s" % (release, name), number(name)) for name in (script,) + names]
+                earlier += [("%s %s" % (release, name), released[name]) for name in (script,) + names]
             shape = '    "%s",  # %s\n' if script.endswith(".py") else "    '%s'  # %s\n"
             with open(os.path.join(TOP, script), "w", encoding="utf-8") as f:
                 f.write(body[:lines[0].start()] + "".join(shape % (value, name) for name, value in earlier + present) + body[lines[-1].end():])

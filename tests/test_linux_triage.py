@@ -854,22 +854,45 @@ sys.exit(2)
         self.toolkit()
         self.start("sh", os.path.join(self.published, "thor-triage.sh"), "install", code=0)
         self.start(self.starter)
+        # Something else was published, but the programs are still the newest ones.
+        self.save(os.path.join(self.published, "README.md"), "new")
+        self.git("add", "-A")
+        self.git("commit", "-m", "readme")
+        self.assertEqual(self.start(self.starter, "quick", DISPLAY=""), ["version 1.0 options: --toolkit OK the same programs as version 1.0 on GitHub"])
+        # Earlier programs start, but they are never called OK. First without a new version number, then with one.
+        self.save(os.path.join(self.published, "linux-triage.py"), self.body(self.published, "linux-triage.py") + "# finds more\n")
+        self.git("commit", "-a", "-m", "finds more")
+        self.assertEqual(self.start(self.starter, "quick", DISPLAY=""), ["Version 1.0 was changed on GitHub. To get it: thor-triage update",
+                                                                         "version 1.0 options: --toolkit OLD version 1.0 from GitHub, but not its newest programs"])
         self.publish("1.1")
         self.assertEqual(self.start(self.starter, DISPLAY=""), ["Version 1.1 is out. To get it: thor-triage update",
-                                                                "version 1.0 options: --toolkit OK the same programs as version 1.0 on GitHub --originals"])
+                                                                "version 1.0 options: --toolkit OLD an earlier version from GitHub (1.0), not the newest one (1.1) --originals"])
         self.assertIn("Thor Triage 1.1 is in", self.start(self.starter, "update", code=0)[-1])
         self.assertIn("version 1.1", self.start(self.starter, DISPLAY="")[0])
         self.publish("1.2", "--amend")  # Replaces the last version, as after a cleanup of the history.
         self.start(self.starter, code=3)
         self.start(self.starter, "update", code=0)
         self.assertIn("version 1.2", self.start(self.starter, DISPLAY="")[0])
-        self.assertEqual(len(os.listdir(os.path.join(self.home, "triage-linux"))), 4)
+        self.assertEqual(len(os.listdir(os.path.join(self.home, "triage-linux"))), 6)
         # A copy somewhere else moves to the one place.
         other = os.path.join(os.path.dirname(self.published), "other")
         subprocess.run(["git", "clone", "-q", self.published, other], env=self.env, check=True, timeout=60)
         self.save(os.path.join(other, "triage-linux", "run-x", "report.html"), "from there")
         self.start(os.path.join(other, "thor-triage.sh"), "update", code=0)
         self.assertEqual(self.body(self.home, "triage-linux", "run-x", "report.html"), "from there")
+
+    def test_what_the_report_says_about_the_toolkit(self):
+        top = tempfile.mkdtemp(prefix="triage-test-")
+        self.addCleanup(shutil.rmtree, top)
+        triage.S.evidence_dir = top
+        for given, status, proven in (("OK the same programs", "OK", True), ("OLD an earlier version", "PARTIAL", True), ("not compared", "SKIPPED", False), ("", "SKIPPED", False)):
+            triage.ARGS.toolkit = given
+            with contextlib.redirect_stdout(io.StringIO()):
+                triage.check("This toolkit", triage.get_toolkit, scope="results")
+            last = triage.S.coverage[-1]
+            self.assertEqual((last["status"], triage.S.toolkit_proven), (status, proven), given)
+            self.assertEqual(last["gap"], given[:2] not in ("OK", ""), given)
+            self.assertIn(given.partition(" ")[2] if proven else given, last["detail"])
 
     @unittest.skipUnless(shutil.which("git"), "git is not installed")
     def test_install_over_an_earlier_one(self):

@@ -1265,21 +1265,24 @@ OWN_TEXTS = {
     "75bc2cfc65e7eacea6445541f4d2eb8e0643bb044acbeb6cc8ec373df912c0e1",  # 2.0 Invoke-ThorTriage.ps1
     "90ebc8fb55a00d83fad2e61f3cf3b0058e226e06ca79630c745832a72ef5fdcd",  # 2.0 tests/Test-WindowsTriage.ps1
     "3b904915e76e1cfd7b70056aa283cdbb9067776e33abc12ba30d365fdfe76d50",  # 2.1 windows-disk.py
-    "917809d31d353b4e8a28b5530a440de75cff64666b1c020d6a96e20db3650ebd",  # 2.1 Invoke-ThorTriage.ps1
+    "fa601e624972153d8567be97d566f916199b9db68a6824773f4830d99133ec84",  # 2.1 Invoke-ThorTriage.ps1
     "3bd9f9c1fff2292bae8432870e69dc4dde2820e24e7b583b6c348f7f4a670895",  # 2.1 tests/Test-WindowsTriage.ps1
     "6609839ee6372221cc9ed80fddf5883e4e10265877569fe74591e208a3a57857",  # 2.2.1 windows-disk.py
-    "8bb1f214e66f20533ea7d1baf8b0b95d40ada92b5b27697cd6a0bb635cc459b8",  # 2.2.1 Invoke-ThorTriage.ps1
+    "2c008ff4d9f37d3aa3bfacd576795411b411e77ffb143f89e192234b9de82dbd",  # 2.2.1 Invoke-ThorTriage.ps1
     "95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048",  # 2.2.1 tests/Test-WindowsTriage.ps1
     "2d83e75d160f9a789afd5a3965b4db00de0bfeaeadba11eec81347be1223b822",  # 2.3.0 windows-disk.py
-    "2a5560fe4b2db44eb5e4ac27fcdb9a7b9109e556186ed2ac542b6e65cca4b4a7",  # 2.3.0 Invoke-ThorTriage.ps1
+    "8bb1f214e66f20533ea7d1baf8b0b95d40ada92b5b27697cd6a0bb635cc459b8",  # 2.3.0 Invoke-ThorTriage.ps1
     "95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048",  # 2.3.0 tests/Test-WindowsTriage.ps1
     "39c7cb66b2b3df89d0e185a4c017b5a6202763a34a7ac58ac2b9be603cecaf93",  # 2.3.1 windows-disk.py
-    "b65723b27124c0e665354d0035072ad446775cde1f614e2440f70455cc5304e9",  # 2.3.1 Invoke-ThorTriage.ps1
+    "2a5560fe4b2db44eb5e4ac27fcdb9a7b9109e556186ed2ac542b6e65cca4b4a7",  # 2.3.1 Invoke-ThorTriage.ps1
     "95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048",  # 2.3.1 tests/Test-WindowsTriage.ps1
     "8ea1caf666163425b31d426bef3e1fe41eddfb5355c64e650348b040e95aaa6e",  # 2.3.2 windows-disk.py
-    "3f694cf26e0a3cdb766c4774ad5edfded15a5d20c4a95b3b96ae71a3d754f468",  # 2.3.2 Invoke-ThorTriage.ps1
+    "ac36e570b9e5c849d944da746093bd483030b9ad9ba83b2118f643cd5ddaf48a",  # 2.3.2 Invoke-ThorTriage.ps1
     "95a449f45813d08dfe88df91178e4671fb0aaa7f81666dc263d9556e8488c048",  # 2.3.2 tests/Test-WindowsTriage.ps1
-    "e6e5134e5ca67c1263881907e508be69377261e59d0340ebe5d3bdc1f47b6ca3",  # Invoke-ThorTriage.ps1
+    "54a4b517319a4364a9c45e8412118d5a8cc18bdc5d9ff088bdd4327a63076619",  # 2.4.0 windows-disk.py
+    "e6e5134e5ca67c1263881907e508be69377261e59d0340ebe5d3bdc1f47b6ca3",  # 2.4.0 Invoke-ThorTriage.ps1
+    "e46402f2d91f18ca5bd5878c85bd5e2834cce0c170754e4d92a22888ae0b710c",  # 2.4.0 tests/Test-WindowsTriage.ps1
+    "a6262127f64359e4aadabdcb35033116712f798418133d11b93f379b2f766e48",  # Invoke-ThorTriage.ps1
     "e46402f2d91f18ca5bd5878c85bd5e2834cce0c170754e4d92a22888ae0b710c",  # tests/Test-WindowsTriage.ps1
 }
 
